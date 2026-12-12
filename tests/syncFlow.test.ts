@@ -198,6 +198,6 @@ test("unresolved placeholders or oversized final HTML stop before draft creation
   await assert.rejects(() => runSync(unresolved, relay(calls), () => undefined), /占位符/);
   assert.equal(calls.some(call => call.startsWith("create:")), false);
 
-  const huge = snapshot({ html: "文".repeat(20000), contentAssets: [] });
-  await assert.rejects(() => runSync(huge, relay(calls), () => undefined), /2 万字符/);
+  const huge = snapshot({ html: "文".repeat(350_000), contentAssets: [] });
+  await assert.rejects(() => runSync(huge, relay(calls), () => undefined), /1 MB/);
 });

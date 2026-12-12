@@ -1,127 +1,62 @@
-# WriteX
+# WriteX · 公众号排版工作室
 
-[![Latest release](https://img.shields.io/github/v/release/pakco77/WriteX)](https://github.com/pakco77/WriteX/releases)
-[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
-[![Obsidian](https://img.shields.io/badge/Obsidian-1.11.4%2B-7C3AED)](https://obsidian.md)
+在 Obsidian 里写 Markdown 原稿，选模板、调段落、看手机预览。文章可以复制到微信公众号编辑器，文中的段落可以做成图卡或竖屏短片。排版、图卡和短片在本机完成，免配 Agent 和 API Key。
+
+[下载 WriteX 1.0.0](https://github.com/pakco77/WriteX/releases/tag/1.0.0) · [Obsidian 社区页面](https://community.obsidian.md/plugins/writex) · [安装与升级](#安装与升级) · [English](#english)
+
+![排版工作室：左栏选择「技术教程 → 工坊手册」，中间预览原稿，右栏将首段标为重点](docs/images/writex-studio.png)
+
+## 给一篇笔记排版
+
+1. 打开一篇笔记，在右侧 WriteX 面板点击「排版工作室」，或在命令面板运行「WriteX：打开排版工作室」。
+2. 按 **文章类型 → 视觉模板** 选版。写教程试试「技术教程 → 工坊手册」，做资讯汇总可选「资讯与清单 → 晨间简报」。六类文章配有十款内置模板，扩展模板带下载标识。
+3. 在 iPhone 预览中点选段落，选「重点」「引用」「提示」「正文」或「小标题」。选「跟随模板」可清除该段的手动样式。点「保存方案」可将模板、色板与排版模式用于下一篇文章。
+4. 「发稿检查」提示缺图或外部图片时，点击提示定位原文。点「复制微信格式」，在公众号编辑器中粘贴并核对图文与外链。连接公众号后可选「存入草稿箱」，核对目标账号、内容、费用和创建或更新操作后确认。
+
+**原稿与排版分开。** 切换模板、配色和段落样式保留笔记原文。「原稿格式」关闭模板的分段与强调推断，保留手动段落样式。需要把分段、强调、行内代码与列表写回 Markdown 时，使用侧栏的「写入正文格式」，支持编辑器撤销。
+
+侧栏提供选题、排版、图片、封面和统计。可以在侧栏换模板、选封面、复制微信格式。iPhone 外壳用于排版预览，复制内容、公众号草稿和导出文件不含外壳。
+
+## 把段落做成图卡或短片
+
+| SVG 图卡 | 转视频 |
+| --- | --- |
+| ![摘录分享卡：选择原稿段落，编辑卡片标题与正文](docs/images/writex-card.png) | ![文字卡短片：选页、设置停留时间与播放预览](docs/images/writex-video.png) |
+| 选择段落，编辑卡片标题与正文，导出 1080 × 1440 的 SVG 或 PNG。编辑卡片保留原稿；「插入正文」保存 PNG 并在光标处写入图片引用。 | 勾选段落，设置每页停留 3 至 15 秒，点「播放预览」。导出 720 × 1280 的竖屏静音文字短片。输出格式取决于设备编码器：MP4（H.264）或 WebM。 |
+
+图卡和短片按原文顺序分页，跳过图片、代码块和素材区。文件保存在当前库的附件目录中，重名时使用新文件名。导出视频时保持窗口在前台。单条视频上限为 120 秒、64 MB。
+
+## 安装与升级
+
+需要 **Obsidian 桌面版 1.11.4 或更新版本**。在「设置 → 第三方插件」中查看 WriteX 的可用版本。需要手动安装 1.0.0 时：
+
+1. 升级前停用 WriteX，备份插件目录。新用户在库中创建 `.obsidian/plugins/writex/` 目录。
+2. 从 [WriteX 1.0.0 的 Assets](https://github.com/pakco77/WriteX/releases/tag/1.0.0) 下载 `main.js`、`manifest.json` 和 `styles.css`，将这三个文件放入 `<Vault>/.obsidian/plugins/writex/`。保留已有的 `data.json`、主题目录和笔记。
+3. 在「设置 → 第三方插件」启用 WriteX。遇到升级提示时，选择「继续 → 确认启用」。插件会在插件目录中备份数据。选择「暂不升级」后，可通过命令「WriteX：启用新版」恢复升级。
+
+**从旧版升级：** 1.0.0 移除 AI 写作、改写、聊天、文风提取和选题分析入口。旧版聊天记录保留在本地数据中，工作室没有聊天界面。
+
+**从旧插件 ID 迁移：** 停用 `obsidian-agent`，保留旧目录，启用 `writex`。新插件目录缺少 `data.json` 时，WriteX 会复制旧数据。请在 Obsidian 设置中为新命令绑定原自定义快捷键。
+
+## 连接与隐私
+
+- 自建 Relay 消耗 0 WriteX 积分，AppID / AppSecret 留在 Relay。Write Cloud 是可选的托管服务。用户选择连接方式，确认创建或更新草稿。发布和群发由作者在公众号后台操作。
+- Relay Key、图片 API Key 和 Write Cloud 设备凭据使用 Obsidian SecretStorage。模板下载、外部图片、图片 API 和草稿同步涉及网络访问。
+- 生成图片与编译排版包是可选功能，可能使用第三方服务并产生费用。详见[隐私说明](docs/PRIVACY.md)和[公开仓库边界](docs/PUBLIC_BOUNDARY.md)。
 
 ## English
 
-WriteX is an Obsidian-native writing workspace for WeChat creators. Your Markdown note remains the source of truth while you use Codex, Claude, or WorkBuddy to develop material, generate images, preview WeChat layouts, and create or update WeChat drafts only. It never publishes or mass-sends on your behalf. Its optional style profile is created only from representative work you explicitly select; it does not scan or learn from your Vault automatically.
+WriteX is a layout studio for WeChat Official Account authors using Obsidian Desktop. Write in native Markdown, choose a template by article type, and click a paragraph in the phone preview to style it. Save a brand preset for your next article. Copy the layout into the WeChat editor, or connect an account to create or update WeChat drafts only. The author controls publication.
 
-Highlights: one-click Skill installs from a GitHub URL (enabled right away), seven deterministic WeChat layout themes with official color palettes, callout syntax (`> [!note|tip|warning|quote]`), a left-syntax/right-demo usage guide for every theme, chat attachments with image context, and two explicit WeChat draft sync routes (self-hosted Relay at 0 credits, or the optional Write Cloud trial).
+Layout, SVG and PNG cards, and silent portrait videos (MP4 or WebM) run on your device without a model or API key. Image generation and template compilation are optional integrations. See [Privacy](docs/PRIVACY.md) for network and storage details.
 
-## 中文
-
-## AI 强化原创
-
-不再为写公众号单独购买一套 AI 服务。
-
-WriteX 直接调用你本地的 Agent，共用现有的 AI 订阅额度，不额外产生模型调用成本。它把散落在聊天记录、文件夹和不同工具里的创作流程，收拢到一个固定的 Obsidian 工作台中。现支持 Codex、Claude、WorkBuddy。
-
-从记录想法、筛选选题、寻找切口、整理大纲，到 AI 生图、公众号排版，手机端预览、再一键同步至草稿箱，都在当前笔记旁边完成。
-
-你提供真实经历、材料和判断，Agent 负责梳理、改写与补强。WriteX 不替你成为作者，只帮你把原本想说的话，表达得更完整。
-
-它不承诺绕过 AI 检测，也不会自动发布或群发文章。它只创建或更新微信公众号草稿，最终发不发，仍由你决定。
-
-> 只创建或更新微信公众号草稿。不会自动发布，不会群发。
-
-![WriteX：Obsidian + Chat、图片集与预览](docs/images/writex-product-overview-v2.png)
-
-## 30 秒安装 WriteX
-
-![WriteX 30 秒安装流程](docs/images/writex-install-30s-v1.png)
-
-<details>
-<summary>查看文字安装路径</summary>
-
-1. 从 [WriteX v0.6.1](https://github.com/pakco77/WriteX/releases/tag/0.6.1) 下载 `main.js`、`manifest.json` 和 `styles.css`。
-2. 将三份文件放进 `<你的 Vault>/.obsidian/plugins/writex/`；从旧版 `obsidian-agent` 迁移时，保留旧目录和数据，并只启用 `writex`。
-3. 重启 Obsidian，在 `设置 → 第三方插件` 启用 WriteX，然后打开一篇笔记，从右侧栏进入。
-
-</details>
-
-WriteX 需要 Obsidian 1.11.4 或更高版本。
-
-当前可用的手动安装包是 [v0.6.1 GitHub Release](https://github.com/pakco77/WriteX/releases/tag/0.6.1)，仅含上面三份文件：
-
-```text
-<你的 Vault>/.obsidian/plugins/writex/
-```
-
-然后在第三方插件中启用 WriteX。GitHub Release 是当前可用的手动安装来源；Obsidian Community 条目可能仍显示较早的审核版本，请以客户端实际显示版本为准。
-
-## 它适合什么场景
-
-![WriteX 适用场景](docs/images/writex-use-cases-v1.png)
-
-<details>
-<summary>查看文字版场景</summary>
-
-- **材料很多，还不是一篇文章**：从采访、旧稿和灵感中找角度、搭结构或改一段。
-- **文章写完了，排版还没开始**：Markdown 正文、手机预览、图片和公众号排版保持同步。
-- **同一篇草稿还要继续修改**：标题不变更新原稿；标题改变创建新稿。
-- **没有固定 IP，也想先跑通**：主动选择 Write Cloud 免费体验。
-
-</details>
-
-## 核心功能
-
-- **我的文风**：只从你显式选择的代表作提炼一份 Vault 本地档案；按笔记开关，可与当前任务 Skill 同时使用，不会自动扫描或持续学习。
-- **独立选题页**：选题以主编辑区页签、按记录时间分组的卡片呈现；选择目标笔记后只预填 Chat，不会自动发送、建稿或改变写作设置。
-- **对比替换**：划词改写先展示原文与建议的本地差异；只有明确“应用建议”且原选区未变，才执行一次编辑器替换。
-- **Chat 附件与图片上下文**：用回形针选择文件、拖入 Chat 或从剪贴板粘贴；发送前可移除，附件只在当前 Vault 的该条消息中保留。
-- **Skill 创作与一键安装**：在 Chat 中选择 Vault Skill 用于文字创作与图片生成；也可以直接在 Chat 中生成图片；粘贴 GitHub 仓库地址即可安装 Skill，装完直接启用，不用手动翻目录。
-- **三种 Agent**：支持 Codex、Claude 和 WorkBuddy。调用使用你自己的 Agent 订阅或 API 额度，不消耗 WriteX 积分。
-- **历史与选题**：保留各 Agent 的会话历史，把值得继续写的回复一键收为选题。
-- **图片集与预览**：管理正文图片和排版主题，用固定手机视图检查最终效果。
-- **公众号排版主题**：7 套确定性主题（红白、橄榄手记、摸鱼票据、石墨极简、留白禅意、摸鱼绿、赛博朋克），每套 2–3 个官方色板，一键换色不重排；排版库内置"使用说明"，左边符号、右边按当前主题真实渲染的 demo。
-- **Callout 扩展语法**：在正文写 `> [!note]`、`> [!tip]`、`> [!warning]`、`> [!quote]` 即可生成提示、技巧、警示与金句卡；警示框全主题统一琥珀色，金句卡自动居中。
-- **公众号交付**：可一键复制微信公众号格式；也可使用高级同步，一键创建或更新草稿，执行前仍需确认。
-- **本地优先**：Markdown 正文留在 Vault；Agent、同步路线和图片能力都由用户明确选择，不静默回退。
-
-## 两条公众号同步路线
-
-| 路线 | 适合谁 | WriteX 积分 |
-| --- | --- | ---: |
-| 用户自建 Relay | 已有固定 IP，希望自己保管公众号凭据 | 0 |
-| Write Cloud 免费体验 | 不想先部署服务器，想直接验证完整流程 | 首次符合条件的公众号赠送 8 分；成功同步 1 分 |
-
-两条路线彼此独立，不会自动切换。
-
-## 数据安全
-
-- **正文归 Obsidian**：Markdown 笔记始终是唯一编辑源。
-- **文风需明确确认**：代表作只在你发起提炼时交给当前选择的 Agent；确认前不会保存候选，导出本地 Skill 也需要单独确认。
-- **附件留在本地**：Chat 附件写入当前 Vault 的消息附件目录，不自动进入文章正文、图片集或远程 Relay/Cloud。
-- **凭据不进普通配置**：Relay Key、图片 API Key 和 Write Cloud 匿名设备凭据保存在 Obsidian SecretStorage，不写进 `data.json`。
-- **真实写入前必确认**：同步前明确显示目标、内容、创建或更新、费用和余额变化。
-- **自建路线不收费**：用户自建 Relay 永远消耗 0 WriteX 积分。
-- **没有客户端遥测**：本地点赞或点踩只保存结构偏好，不上传历史正文。
-
-## 隐私与边界
-
-- 发送消息时，所选 Agent 会收到当前笔记内容以及本条消息明确附上的附件；仅在你发起文风提炼时，当前 Agent 才会收到你显式选择的代表作。WorkBuddy 可读取 Vault 中获准读取的上下文，不是严格的单文件沙箱。
-- Agent CLI、主题下载、用户选择的图片 API、自建 Relay 和 Write Cloud 会分别联网，并遵循各自的服务条款。
-- Write Cloud 是可选的闭源托管服务；开源插件、本地 Agent、预览复制和自建 Relay 不依赖它。
-- 当前没有支付、订阅、充值、正式发布、群发、定时发布、自动同步、数据分析、团队或多渠道分发。
-- Write Cloud 仍处于受控体验阶段。它提供当前设备撤销以及连接/AppSecret 删除；完整的设备/会话清单与管理能力尚未提供，且每一项破坏性操作都需要单独确认。
-
-更完整的边界见 [隐私说明](docs/PRIVACY.md)和[公开仓库边界](docs/PUBLIC_BOUNDARY.md)。
-
-## 从旧版迁移
-
-`v0.5.3` 把插件 ID 从 `obsidian-agent` 改为 `writex`。升级时先停用旧插件；如果新目录没有自己的数据，WriteX 会复制旧数据并保留原文件不动。既有 SecretStorage 键与侧栏布局保持兼容。
-
-旧插件的自定义快捷键不会自动迁移，需要在 Obsidian 快捷键设置中重新绑定。
+**Install or upgrade:** Use Obsidian Desktop 1.11.4 or later. For manual installation, disable WriteX and back up its folder. Copy `main.js`, `manifest.json` and `styles.css` from the [1.0.0 release](https://github.com/pakco77/WriteX/releases/tag/1.0.0) into `<Vault>/.obsidian/plugins/writex/`. Keep `data.json`. Enable WriteX in Community plugins and follow any upgrade prompt. Version 1.0.0 removes AI writing and chat tools but retains legacy chat data on disk. If migrating from `obsidian-agent`, disable the old plugin, keep its folder and rebind custom hotkeys.
 
 ## 开发
 
 ```bash
-npm install
+npm ci
 npm run check
 ```
 
-插件源码采用 AGPL-3.0-only。可安装主题包及其来源、作者和许可证见 <https://github.com/pakco77/writex-theme-packs>。
-
-[参与贡献](.github/CONTRIBUTING.md) · [安全报告](.github/SECURITY.md) · [发布清单](docs/RELEASING.md) · [商标说明](docs/TRADEMARKS.md)
+插件源码采用 AGPL-3.0-only。[内置模板与许可证](NOTICE.md) · [扩展模板库](https://github.com/pakco77/writex-theme-packs) · [参与贡献](.github/CONTRIBUTING.md) · [安全报告](.github/SECURITY.md) · [发布清单](docs/RELEASING.md) · [商标说明](docs/TRADEMARKS.md)

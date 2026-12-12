@@ -71,8 +71,8 @@ export type SuccessWriter = (value: SyncSuccessState) => void | Promise<void>;
 
 export function assertWeChatContentLimits(html: string): void {
   const metrics = measureWeChatContent(html);
-  if (metrics.htmlCharacters >= 20000 || metrics.htmlBytes >= 1024 * 1024) {
-    throw new Error(`排版 HTML ${metrics.htmlCharacters}/20000 字符，${metrics.htmlBytes}/1048576 bytes，超过微信草稿 2 万字符/1 MB 限制。`);
+  if (metrics.htmlBytes >= 1024 * 1024) {
+    throw new Error(`排版 HTML ${metrics.htmlBytes}/1048576 bytes，超过微信草稿 1 MB 上限。`);
   }
 }
 

@@ -1,6 +1,5 @@
 import {
   App,
-  type ButtonComponent,
   FileSystemAdapter,
   MarkdownView,
   Notice,
@@ -14,24 +13,17 @@ import {
 } from "obsidian";
 import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
-import { chmod, link, mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { CodexImageUnavailableError, CodexRuntime } from "./codex";
-import { ChatAgentRuntime } from "./chatAgents";
-import { agentModelOptions, mergeDiscoveredModels } from "./modelCatalog";
-import { buildTopicAnalysisPrompt, parseTopicRating, setTopicDecision } from "./topicStrategy";
-import { SerializedTopicMutationQueue, acceptsTopicAnalysisResult, topicDecisionVersion, type TopicAnalysisSnapshot } from "./topicMutation";
-import { archiveActiveConversation, restoreArchivedConversation } from "./conversations";
-import { buildMarkdownBlockInsertion } from "./chatBlocks";
-import { CHAT_ATTACHMENT_MAX_BYTES, validateChatAttachmentInputs } from "./chatAttachments";
-import { asCodeMirrorDropBridge, resolveLineDrop } from "./editorDrop";
+import { AGENT_LABELS, ChatAgentRuntime, configuredAgentModel, setConfiguredAgentModel } from "./chatAgents";
+import { setTopicDecision } from "./topicStrategy";
+import { SerializedTopicMutationQueue } from "./topicMutation";
 import { inspectImage } from "./images";
-import { recordChatFeedback } from "./feedback";
 import { createCloudClient, createRelayClient, openWeChatSync as showWeChatSync, verifyRelayConnection } from "./sync";
 import { normalizeRelayUrl, type WriteRelayClient } from "./writeRelay";
 import { canReuseRelayAccountBinding, wechatImageCacheKey } from "./wechatImageCache";
-import { installLocalSkill, VaultSkillIndex, type LocalSkill, type SkillPathStatus } from "./skills";
+import { VaultSkillIndex, type LocalSkill } from "./skills";
 import { CURRENT_PLUGIN_ID, isLegacyPluginEnabled, readInitialPluginData } from "./pluginMigration";
 import { THEME_CATALOG } from "./themeCatalog";
 import { ThemeInstaller } from "./themeInstaller";
@@ -42,17 +34,15 @@ import { AgentView, VIEW_TYPE, WRITEX_ICON } from "./view";
 import { TopicLibraryView, TOPIC_LIBRARY_VIEW_TYPE } from "./topicLibraryView";
 import { topicArticleFileName } from "./topicLibraryController";
 import { CreatedTopicArticleUnlinkedError, createOrAssociateTopicArticle } from "./topicArticleCreation";
-import { WRITING_STYLE_SKILL_PATH, buildStyleExtractionPrompt, renderStyleSkill, sha256Text } from "./writingStyle";
-import { allocateWritingStyleSources, exportStyleSkillTransaction, persistWritingStyleProfile, replaceCapturedRange, routeTopicToChat, withIsolatedStyleExtractionCwd } from "./writingStyleController";
-import { cleanAssistantMarkdown as normalizeAssistantMarkdown, computeSelectionReplacement as computeFinalSelectionReplacement } from "./selectionReplacement";
 import { extractMarkdownImageSources } from "./wechat";
+import { needsUpgradeConsent, upgradeBackupName } from "./upgradeGate";
+import { UpgradeModal } from "./upgradeModal";
+import { backfillPublished, countArticleChars, growthMilestones, growthSummary } from "./growth";
 import {
   deleteTopicRecord,
   createManualTopic,
-  findTopicBySourceMessage,
   moveTopicSourcePaths,
   renameTopicRecord,
-  saveMessageAsTopic,
   setTopicArticlePath,
 } from "./topics";
 import {
@@ -61,22 +51,18 @@ import {
   emptyNoteState,
   mergeReferencedImageAssets,
   migratePersistedData,
-  migrateSettings,
   moveNoteStatePath,
   type AgentSettings,
-  type ChatAttachment,
-  type CursorPosition,
+  type ArticleState,
+  type ChatAgentId,
   type ImageAsset,
   type ImageCapability,
   type ImageProvider,
   type ImageSize,
   type NoteState,
   type PersistedData,
-  type SelectionContext,
   type RelayAccountBinding,
   type TopicIdea,
-  type WritingStyleProfile,
-  type WritingStyleSourceRef,
   type WeChatImageCacheEntry,
 } from "./types";
 
@@ -86,8 +72,6 @@ const RELAY_KEY_ID = "write-wechat-relay-key";
 const CLOUD_TOKEN_ID = "writex-cloud-access-token";
 const CLOUD_INSTALLATION_TOKEN_ID = "writex-cloud-installation-token";
 const MAX_IMAGE_BYTES = 100 * 1024 * 1024;
-const WORKBUDDY_INSTALLER_URL = "https://copilot.tencent.com/cli/install.sh";
-const WORKBUDDY_QUICKSTART_URL = "https://www.codebuddy.cn/docs/cli/quickstart";
 
 interface StoreImageMetadata {
   source: ImageAsset["source"];
@@ -107,11 +91,6 @@ interface ObsidianAppWithSettings extends App {
   };
 }
 
-export type AssistantDropTarget =
-  | { kind: "precise"; view: MarkdownView; offset: number; markerTop: number; left: number; right: number }
-  | { kind: "cursor-fallback"; view: MarkdownView; reason: string }
-  | { kind: "rejected"; reason: string };
-
 export default class ObsidianAgentPlugin extends Plugin {
   data: PersistedData = { version: 6, settings: { ...DEFAULT_SETTINGS }, notes: {}, topics: [] };
   runtime = new CodexRuntime(() => this.data.settings.codexPath);
@@ -123,19 +102,51 @@ export default class ObsidianAgentPlugin extends Plugin {
   private readonly topicArticleCreatePending = new Set<string>();
   private readonly topicArticleUnlinkedPaths = new Map<string, string>();
   private readonly topicMutationQueue = new SerializedTopicMutationQueue();
-  private readonly topicAnalysisRequests = new Map<string, { token: string; controller: AbortController }>();
-  private agentSettingTab: AgentSettingTab | null = null;
-  private modelRefreshStatus: Record<import("./types").ChatAgentId, { state: "idle" | "refreshing" | "updated" | "cached" | "failed"; error?: string }> = {
-    codex: { state: "idle" },
-    claude: { state: "idle" },
-    workbuddy: { state: "idle" },
-  };
   private skillIndex!: VaultSkillIndex;
   // ponytail: session verification preserves zero-request repeat copies; recheck after changing the Relay's account in place.
   private verifiedRelayUrls = new Set<string>();
 
   override async onload(): Promise<void> {
     await this.requireSafePluginIdMigration();
+    // 旧版数据需要用户确认与备份，完成后进入新版。
+    if (needsUpgradeConsent(await this.loadData())) {
+      this.waitForUpgradeConsent();
+      return;
+    }
+    await this.startPlugin();
+  }
+
+  private upgradeOffered = false;
+  private upgradeRibbon: HTMLElement | null = null;
+
+  private waitForUpgradeConsent(): void {
+    const open = (): void => new UpgradeModal(this.app, this.manifest.version, () => this.acceptUpgrade(), () => {
+      if (!this.upgradeOffered) new Notice("WriteX 新版暂未启用，你的数据没有被改动。需要时运行「WriteX：启用新版」。", 8000);
+      this.upgradeOffered = true;
+    }).open();
+    this.addCommand({ id: "accept-upgrade", name: "启用新版", callback: open });
+    this.upgradeRibbon = this.addRibbonIcon("sparkles", "WriteX：启用新版", open);
+    this.app.workspace.onLayoutReady(open);
+  }
+
+  // 先把 data.json 原样备份到插件文件夹；备份失败就不启用，保证旧数据完好。
+  private async acceptUpgrade(): Promise<void> {
+    const adapter = this.app.vault.adapter;
+    const folder = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+    const source = `${folder}/data.json`;
+    const backup = `${folder}/${upgradeBackupName(this.manifest.version, new Date())}`;
+    const text = await adapter.read(source);
+    await adapter.write(backup, text);
+    if (await adapter.read(backup) !== text) throw new Error("备份校验失败");
+    await this.startPlugin();
+    await this.persist();
+    this.upgradeRibbon?.remove();
+    this.removeCommand("accept-upgrade");
+    new Notice(`WriteX ${this.manifest.version} 已启用；升级前的数据备份在 ${backup}`, 10_000);
+    void this.activateView();
+  }
+
+  private async startPlugin(): Promise<void> {
     await this.loadState();
     this.skillIndex = new VaultSkillIndex(this.getVaultBasePath());
     const themeStore = new ThemeStore(this.getVaultBasePath());
@@ -162,14 +173,14 @@ export default class ObsidianAgentPlugin extends Plugin {
       },
     });
     await this.themeService.initialize();
-    this.themeService.bootstrapStarterThemes();
     this.registerView(VIEW_TYPE, leaf => new AgentView(leaf, this));
+    this.app.workspace.onLayoutReady(() => void this.backfillGrowth().catch(() => undefined));
     this.registerView(TOPIC_LIBRARY_VIEW_TYPE, leaf => new TopicLibraryView(leaf, this));
     this.addRibbonIcon(WRITEX_ICON, "打开 WriteX", () => void this.activateView());
 
     this.addCommand({
       id: "open-agent",
-      name: "打开 Agent 面板",
+      name: "打开排版侧栏",
       callback: () => void this.activateView(),
     });
     this.addCommand({
@@ -178,77 +189,35 @@ export default class ObsidianAgentPlugin extends Plugin {
       callback: () => void this.activateTopicLibrary(),
     });
     this.addCommand({
-      id: "send-selection-to-chat",
-      name: "将选中文字发送到 Agent Chat",
-      editorCheckCallback: (checking, editor, view) => {
-        const available = Boolean(view.file && editor.getSelection().trim());
-        if (available && !checking && view.file) {
-          void this.activateView(this.captureSelection(editor, view.file));
-        }
+      id: "open-layout-studio",
+      name: "打开排版工作室",
+      callback: () => void this.activateView().then(view => view?.openStudio()).catch(error => new Notice(errorMessage(error))),
+    });
+    this.addCommand({
+      id: "quote-card",
+      name: "把选中段落设为金句卡",
+      editorCheckCallback: (checking, editor) => {
+        const available = Boolean(editor.getSelection().trim());
+        if (available && !checking) this.convertSelectionToQuoteCard(editor);
         return available;
       },
     });
     this.registerEvent(this.app.workspace.on("editor-menu", (menu, editor, info) => {
-      if (!info.file || !editor.getSelection().trim()) return;
-      const context = this.captureSelection(editor, info.file);
+      if (!info.file) return;
+      if (!editor.getSelection().trim()) return;
       menu.addItem(item => item
-        .setTitle("发送选中内容到 Agent Chat")
-        .setIcon("message-square-plus")
-        .onClick(() => void this.activateView(context)));
+        .setTitle("WriteX：设为金句卡")
+        .setIcon("quote")
+        .onClick(() => this.convertSelectionToQuoteCard(editor)));
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (!(file instanceof TFile) || file.extension !== "md") return;
       void this.rebindNotePath(oldPath, file.path).catch(error => console.error("WriteX failed to rebind a renamed note", error));
-      void this.rebindTopicPositioningProfile(oldPath, file.path).catch(error => console.error("WriteX failed to update a renamed positioning file", error));
     }));
-    this.registerEvent(this.app.vault.on("modify", file => {
-      if (file instanceof TFile && file.extension === "md") void this.markTopicRatingsStaleForPositioningFile(file.path).catch(error => console.error("WriteX failed to update positioning freshness", error));
-    }));
-    this.registerEvent(this.app.vault.on("delete", file => {
-      if (file instanceof TFile && file.extension === "md") void this.clearTopicPositioningProfileForDeletedFile(file.path).catch(error => console.error("WriteX failed to clear a deleted positioning file", error));
-    }));
-    const syncSelection = (event: Event): void => {
-      const target = event.target;
-      if (!(target instanceof Element) || !target.closest(".markdown-source-view")) return;
-      window.setTimeout(() => this.syncSelectionToOpenView(), 0);
-    };
-    this.registerDomEvent(document, "mouseup", syncSelection);
-    this.registerDomEvent(document, "keyup", event => {
-      if (event.shiftKey) syncSelection(event);
-    });
-    this.agentSettingTab = new AgentSettingTab(this.app, this);
-    this.addSettingTab(this.agentSettingTab);
-    void this.refreshDiscoveredModels().catch(() => undefined);
-  }
-
-  async refreshDiscoveredModels(): Promise<void> {
-    const previous = structuredClone(this.data.discoveredAgentModels ?? {});
-    for (const agent of ["codex", "workbuddy", "claude"] as const) this.modelRefreshStatus[agent] = { state: "refreshing" };
-    this.agentSettingTab?.renderModelRefreshStatus();
-    const [codex, workbuddy, claude] = await Promise.allSettled([this.runtime.listModels(), this.chatRuntime.listWorkBuddyModels(), this.chatRuntime.listClaudeModels()]);
-    let next = previous;
-    if (codex.status === "fulfilled") next = mergeDiscoveredModels(next, "codex", codex.value, Date.now());
-    if (workbuddy.status === "fulfilled") next = mergeDiscoveredModels(next, "workbuddy", workbuddy.value.map(model => ({ model })), Date.now());
-    if (claude.status === "fulfilled") next = mergeDiscoveredModels(next, "claude", claude.value.map(item => ({ model: item.model, displayName: item.displayName })), Date.now());
-    this.modelRefreshStatus.codex = codex.status === "fulfilled" ? { state: "updated" } : { state: previous.codex ? "cached" : "failed", error: errorMessage(codex.reason) };
-    this.modelRefreshStatus.workbuddy = workbuddy.status === "fulfilled" ? { state: "updated" } : { state: previous.workbuddy ? "cached" : "failed", error: errorMessage(workbuddy.reason) };
-    this.modelRefreshStatus.claude = claude.status === "fulfilled" ? { state: "updated" } : { state: previous.claude ? "cached" : "failed", error: errorMessage(claude.reason) };
-    this.agentSettingTab?.renderModelRefreshStatus();
-    if (codex.status === "rejected" && workbuddy.status === "rejected" && claude.status === "rejected") throw new Error("无法刷新本机模型列表；已保留上次成功列表。");
-    this.data.discoveredAgentModels = next;
-    await this.persist();
-    this.agentSettingTab?.refreshTopicAnalysisModelOptions();
-    this.agentSettingTab?.renderModelRefreshStatus();
-  }
-
-  getModelRefreshStatus(): Record<import("./types").ChatAgentId, { state: "idle" | "refreshing" | "updated" | "cached" | "failed"; error?: string }> {
-    return this.modelRefreshStatus;
+    this.addSettingTab(new AgentSettingTab(this.app, this));
   }
 
   override onunload(): void {
-    this.agentSettingTab?.cancelWorkBuddyConnection();
-    for (const { controller } of this.topicAnalysisRequests.values()) controller.abort();
-    this.topicAnalysisRequests.clear();
     this.chatRuntime.stop();
   }
 
@@ -262,56 +231,30 @@ export default class ObsidianAgentPlugin extends Plugin {
     throw new Error(message);
   }
 
-  async activateView(context?: SelectionContext): Promise<AgentView | null> {
+  async activateView(): Promise<AgentView | null> {
     let leaf = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0];
     if (!leaf) {
       leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getLeaf("tab");
       await leaf.setViewState({ type: VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
     const view = leaf.view instanceof AgentView ? leaf.view : null;
-    if (view && context) view.setSelectionContext(context);
-    else view?.syncActiveNote();
+    view?.syncActiveNote();
     return view;
   }
 
   async activateTopicLibrary(focusedTopicId = "", candidateTargetPath?: string): Promise<TopicLibraryView | null> {
+    const source = this.app.workspace.getActiveFile();
+    if (!candidateTargetPath && source?.extension === "md") candidateTargetPath = source.path;
     let leaf = this.app.workspace.getLeavesOfType(TOPIC_LIBRARY_VIEW_TYPE)[0];
     if (!leaf) {
       leaf = this.app.workspace.getLeaf("tab");
       await leaf.setViewState({ type: TOPIC_LIBRARY_VIEW_TYPE, active: true });
     }
-    this.app.workspace.revealLeaf(leaf);
+    await this.app.workspace.revealLeaf(leaf);
     const view = leaf.view instanceof TopicLibraryView ? leaf.view : null;
     view?.setActivation({ focusedTopicId, candidateTargetPath });
     return view;
-  }
-
-  private refreshTopicLibraryViews(): void {
-    for (const leaf of this.app.workspace.getLeavesOfType(TOPIC_LIBRARY_VIEW_TYPE)) {
-      if (leaf.view instanceof TopicLibraryView) leaf.view.refresh();
-    }
-  }
-
-  async continueTopicToChat(topicId: string, targetPath: string): Promise<boolean> {
-    const topic = this.findTopicById(topicId);
-    const target = this.app.vault.getAbstractFileByPath(targetPath);
-    if (!topic) throw new Error("这条选题已经不存在。");
-    if (!(target instanceof TFile) || target.extension !== "md") throw new Error("“继续到”笔记已移动或删除，请重新选择。");
-    return routeTopicToChat({
-      hasDraft: () => {
-        const current = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view;
-        return current instanceof AgentView && current.hasComposerDraft();
-      },
-      openTarget: async () => {
-        const openLeaf = this.app.workspace.getLeavesOfType("markdown").find(leaf => (
-          leaf.view instanceof MarkdownView && leaf.view.file?.path === target.path
-        ));
-        if (openLeaf) this.app.workspace.revealLeaf(openLeaf);
-        else await this.app.workspace.getLeaf("tab").openFile(target);
-      },
-      activateChat: async () => this.activateView().then(view => view ? { prepare: () => view.prepareTopicDraft(topic) } : null),
-    });
   }
 
   async associateTopicArticle(topicId: string, articlePath: string): Promise<void> {
@@ -368,207 +311,14 @@ export default class ObsidianAgentPlugin extends Plugin {
     } finally { this.topicArticleCreatePending.delete(topicId); }
   }
 
-
-  async setWritingStyleEnabled(notePath: string, enabled: boolean): Promise<void> {
-    const state = this.getNoteState(notePath);
-    const previous = state.writingStyleEnabled;
-    state.writingStyleEnabled = enabled;
-    try { await this.persist(); }
-    catch (error) {
-      if (previous === undefined) delete state.writingStyleEnabled;
-      else state.writingStyleEnabled = previous;
-      throw error;
-    }
-  }
-
-  async saveWritingStyleProfile(profile: WritingStyleProfile): Promise<void> {
-    await persistWritingStyleProfile({
-      state: this.data,
-      profile,
-      persist: () => this.persist(),
-      refreshViews: () => {
-        for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
-          if (leaf.view instanceof AgentView) leaf.view.refreshWritingStyle();
-        }
-      },
-    });
-  }
-
-  async extractWritingStyle(sources: Array<{ kind: "note" | "selection"; filePath?: string; content: string }>): Promise<{ markdown: string; sources: WritingStyleSourceRef[]; agent: import("./types").ChatAgentId; model: string }> {
-    if (!sources.length) throw new Error("请至少选择一篇代表作或当前选段。");
-    const captured = allocateWritingStyleSources(sources, this.data.settings.maxContextChars, Date.now, sha256Text)
-      .filter(source => source.content.length);
-    if (!captured.length) throw new Error("代表作内容为空或上下文预算为 0。");
-    const agent = this.data.settings.activeChatAgent;
-    const model = agent === "codex" ? this.data.settings.codexModel : agent === "claude" ? this.data.settings.claudeModel : this.data.settings.workbuddyModel;
-    const result = await withIsolatedStyleExtractionCwd(cwd => this.chatRuntime.runNoToolOneShot({
-      agent,
-      cwd,
-      prompt: buildStyleExtractionPrompt(captured),
-      model,
-      reasoningEffort: agent === "codex" ? this.data.settings.codexReasoningEffort || undefined : undefined,
-    }));
-    return { markdown: result.text, sources: captured.map(({ content: _content, ...source }) => source), agent, model: model || "默认" };
-  }
-
-  async exportWritingStyleSkill(): Promise<void> {
-    const profile = this.data.writingStyleProfile;
-    if (!profile) throw new Error("请先确认一份我的文风档案。");
-    const relativePath = WRITING_STYLE_SKILL_PATH;
-    const absolutePath = join(this.getVaultBasePath(), relativePath);
-    const content = renderStyleSkill(profile);
-    const previous = profile.lastSkillExport;
-    const next = { path: relativePath, contentHash: sha256Text(content), exportedAt: Date.now() };
-    const transactionId = randomUUID();
-    const recoveryDirectory = join(this.getVaultBasePath(), ".writex-recovery", transactionId);
-    await exportStyleSkillTransaction({
-      adapter: {
-        identity: async path => stat(path, { bigint: true })
-          .then(file => ({ owner: `${file.dev}:${file.ino}`, version: `${file.ctimeNs}:${file.size}` }))
-          .catch(error => (error as NodeJS.ErrnoException).code === "ENOENT" ? undefined : Promise.reject(error)),
-        prepareRecoveryDirectory: async path => {
-          await mkdir(dirname(path), { recursive: true });
-          await mkdir(path, { mode: 0o700 });
-        },
-        prepareTargetParent: async path => { await mkdir(dirname(path), { recursive: true }); },
-        writeExclusive: async (path, value) => {
-          const file = await open(path, "wx", 0o600);
-          try {
-            await file.writeFile(value, "utf8"); await file.sync();
-            const written = await file.stat({ bigint: true });
-            return { owner: `${written.dev}:${written.ino}`, version: `${written.ctimeNs}:${written.size}` };
-          }
-          finally { await file.close(); }
-        },
-        linkNoReplace: async (from, to) => {
-          try { await link(from, to); return { linked: true }; }
-          catch (error) { return { linked: false, error }; }
-        },
-        updateExisting: async ({ path, backupPath, content, previousExportHash, hash }) => {
-          let file;
-          try { file = await open(path, "r+"); }
-          catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") return { exists: false, updated: false };
-            return { exists: true, updated: false, error };
-          }
-          let backup: import("./writingStyleController").StyleFileIdentity | undefined;
-          try {
-            const beforeStat = await file.stat({ bigint: true });
-            const beforeIdentity = { owner: `${beforeStat.dev}:${beforeStat.ino}`, version: `${beforeStat.ctimeNs}:${beforeStat.size}` };
-            const before = Buffer.from(await file.readFile()).toString("utf8");
-            const pathBefore = await stat(path, { bigint: true });
-            if (`${pathBefore.dev}:${pathBefore.ino}` !== beforeIdentity.owner || `${pathBefore.ctimeNs}:${pathBefore.size}` !== beforeIdentity.version) {
-              return { exists: true, updated: false, error: new Error("本地 Skill 在更新前已变化") };
-            }
-            if (!previousExportHash || hash(before) !== previousExportHash) {
-              return { exists: true, updated: false, error: new Error("本地 Skill 已被手动修改，WriteX 不会覆盖。请先在外部处理冲突。") };
-            }
-            const recovery = await open(backupPath, "wx", 0o600);
-            try {
-              await recovery.writeFile(before, "utf8"); await recovery.sync();
-              const written = await recovery.stat({ bigint: true });
-              backup = { owner: `${written.dev}:${written.ino}`, version: `${written.ctimeNs}:${written.size}` };
-            } finally { await recovery.close(); }
-            const beforeWrite = await file.stat({ bigint: true });
-            const pathBeforeWrite = await stat(path, { bigint: true });
-            if (`${beforeWrite.dev}:${beforeWrite.ino}` !== beforeIdentity.owner || `${beforeWrite.ctimeNs}:${beforeWrite.size}` !== beforeIdentity.version
-              || `${pathBeforeWrite.dev}:${pathBeforeWrite.ino}` !== beforeIdentity.owner || `${pathBeforeWrite.ctimeNs}:${pathBeforeWrite.size}` !== beforeIdentity.version) {
-              return { exists: true, updated: false, backup, error: new Error("本地 Skill 在写入前已变化，旧字节已保留") };
-            }
-            const bytes = Buffer.from(content, "utf8");
-            await file.truncate(0);
-            await file.write(bytes, 0, bytes.length, 0);
-            await file.truncate(bytes.length);
-            await file.sync();
-            const written = await file.stat({ bigint: true });
-            const target = await stat(path, { bigint: true });
-            const targetIdentity = { owner: `${target.dev}:${target.ino}`, version: `${target.ctimeNs}:${target.size}` };
-            if (`${written.dev}:${written.ino}` !== beforeIdentity.owner || targetIdentity.owner !== beforeIdentity.owner || await readFile(path, "utf8") !== content) {
-              return { exists: true, updated: false, backup, error: new Error("本地 Skill 路径已被外部替换，旧字节已保留") };
-            }
-            return { exists: true, updated: true, backup, target: targetIdentity };
-          } catch (error) {
-            return { exists: true, updated: false, backup, error };
-          } finally { await file.close(); }
-        },
-      },
-      path: absolutePath,
-      tempPath: join(recoveryDirectory, "candidate.SKILL.md"),
-      backupPath: join(recoveryDirectory, "previous.SKILL.md"),
-      recoveryDirectory,
-      content,
-      previousExportHash: previous?.contentHash,
-      hash: sha256Text,
-      persist: async () => {
-        profile.lastSkillExport = next;
-        try { await this.persist(); }
-        catch (error) { profile.lastSkillExport = previous; throw error; }
-      },
-    });
-  }
-
   openSettings(): void {
     const app = this.app as ObsidianAppWithSettings;
     app.setting?.open();
     app.setting?.openTabById(this.manifest.id);
   }
 
-  async connectWorkBuddy(signal?: AbortSignal, installIfMissing = false): Promise<"existing-account" | "authorized"> {
-    try {
-      await this.chatRuntime.workBuddyCliPath();
-    } catch (error) {
-      if (this.agentSettings.workbuddyPath.trim() || !installIfMissing) throw error;
-      await this.installWorkBuddyCli(signal);
-      await this.chatRuntime.workBuddyCliPath();
-    }
-    const result = await this.chatRuntime.connectWorkBuddy({
-      signal,
-      onAuthorizationUrl: async url => {
-        const electron = require("electron") as { shell: { openExternal(url: string): Promise<void> } };
-        await electron.shell.openExternal(url);
-      },
-    });
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
-      if (leaf.view instanceof AgentView) void leaf.view.refreshAgentConnectionStatus();
-    }
-    if (result.status === "not-connected") throw new Error("WorkBuddy 尚未连接账号，请重试。");
-    return result.status;
-  }
-
-  async openWorkBuddyInstallInstructions(): Promise<void> {
-    const electron = require("electron") as { shell: { openExternal(url: string): Promise<void> } };
-    await electron.shell.openExternal(WORKBUDDY_QUICKSTART_URL);
-  }
-
-  private async installWorkBuddyCli(signal?: AbortSignal): Promise<void> {
-    if (process.platform !== "darwin") {
-      throw new Error("当前系统请按 WorkBuddy 官方安装说明安装 CLI 后，再点击连接。");
-    }
-    if (signal?.aborted) throw new Error("已取消 WorkBuddy 安装。");
-    let timer = 0;
-    try {
-      const response = await Promise.race([
-        requestUrl({ url: WORKBUDDY_INSTALLER_URL, method: "GET", throw: false }),
-        new Promise<never>((_, reject) => { timer = window.setTimeout(() => reject(new Error("下载 WorkBuddy 官方安装器超时，请重试。")), 30_000); }),
-      ]);
-      if (signal?.aborted) throw new Error("已取消 WorkBuddy 安装。");
-      if (response.status < 200 || response.status >= 300 || new TextEncoder().encode(response.text).byteLength > 1024 * 1024) {
-        throw new Error("无法获取 WorkBuddy 官方安装器，请重试或使用官方安装说明。");
-      }
-      const directory = await mkdtemp(join(tmpdir(), "writex-workbuddy-installer-"));
-      const scriptPath = join(directory, "install.sh");
-      try {
-        await writeFile(scriptPath, response.text, { encoding: "utf8", mode: 0o700 });
-        await chmod(scriptPath, 0o700);
-        await this.chatRuntime.installWorkBuddy(scriptPath, signal);
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    } finally { window.clearTimeout(timer); }
-  }
-
-  openWeChatSync(filePath: string, themeId: string): void {
-    showWeChatSync(this, filePath, themeId);
+  openWeChatSync(filePath: string, themeId: string, initialTitle = "", quick = false): void {
+    showWeChatSync(this, filePath, themeId, initialTitle, quick);
   }
 
   get agentSettings(): AgentSettings {
@@ -588,6 +338,117 @@ export default class ObsidianAgentPlugin extends Plugin {
     return this.data.notes[filePath];
   }
 
+  // 选中的几行变成 > [!quote] 金句卡，一次 ⌘Z 可撤回。
+  convertSelectionToQuoteCard(editor: Editor): void {
+    const from = editor.getCursor("from");
+    const to = editor.getCursor("to");
+    const lines: string[] = [];
+    for (let line = from.line; line <= to.line; line += 1) lines.push(editor.getLine(line));
+    const body = lines.map(line => line.replace(/^>\s?/, "").trim()).filter(Boolean);
+    if (!body.length) return;
+    editor.replaceRange(`> [!quote]\n${body.map(line => `> ${line}`).join("\n")}`, { line: from.line, ch: 0 }, { line: to.line, ch: editor.getLine(to.line).length });
+    new Notice("已设为金句卡，⌘Z 可撤回");
+  }
+
+  getArticle(notePath: string): ArticleState {
+    return this.getNoteState(notePath).article ?? { thesis: "", structure: "情绪弧线", sections: [], materials: [], updatedAt: 0 };
+  }
+
+  async saveArticle(notePath: string, mutate: (article: ArticleState) => void): Promise<ArticleState> {
+    const state = this.getNoteState(notePath);
+    const article = state.article ?? this.getArticle(notePath);
+    mutate(article);
+    article.updatedAt = Date.now();
+    state.article = article;
+    await this.persist();
+    return article;
+  }
+
+  async readNoteMarkdown(notePath: string): Promise<string> {
+    const view = this.findMarkdownView(notePath);
+    if (view) return view.editor.getValue();
+    const file = this.app.vault.getAbstractFileByPath(notePath);
+    if (!(file instanceof TFile)) throw new Error("这篇笔记已移动或删除。");
+    return this.app.vault.cachedRead(file);
+  }
+
+  // 一次事务写入，Obsidian 里一次 ⌘Z 就能撤回。
+  applyNoteEdits(notePath: string, edits: Array<{ from: number; to: number; text: string }>, expectedMarkdown?: string): void {
+    if (!edits.length) return;
+    const view = this.findMarkdownView(notePath);
+    if (!view) throw new Error("请先在编辑器里打开这篇笔记，再写入正文。");
+    const editor = view.editor;
+    if (expectedMarkdown !== undefined) {
+      if (view.getMode() !== "source") throw new Error("在 Obsidian 的编辑模式中打开这篇笔记，才能写入格式。");
+      if (editor.getValue() !== expectedMarkdown) throw new Error("正文有改动。请刷新预览后再写入格式。");
+    }
+    editor.transaction({ changes: [...edits].sort((a, b) => b.from - a.from).map(edit => ({ from: editor.offsetToPos(edit.from), to: editor.offsetToPos(edit.to), text: edit.text })) });
+  }
+
+  revealNoteOffset(notePath: string, offset: number): void {
+    const view = this.findMarkdownView(notePath);
+    if (!view) return;
+    const position = view.editor.offsetToPos(offset);
+    view.editor.setCursor(position);
+    view.editor.scrollIntoView({ from: position, to: position }, true);
+    this.app.workspace.revealLeaf(view.leaf);
+  }
+
+  // 已经归进「已发布」文件夹的文章补进成长统计；只读还没记录的笔记，没有新增就不写数据。
+  private async backfillGrowth(): Promise<void> {
+    const known = this.data.publishedArticles ?? {};
+    const notes: Array<{ path: string; ctime: number; markdown: string }> = [];
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      if (known[file.path] || !file.path.split("/").includes("已发布")) continue;
+      notes.push({ path: file.path, ctime: file.stat.ctime, markdown: await this.app.vault.cachedRead(file) });
+    }
+    if (!notes.length) return;
+    const next = backfillPublished(known, notes);
+    if (Object.keys(next).length === Object.keys(known).length) return;
+    this.data.publishedArticles = next;
+    await this.persist();
+  }
+
+  isPublished(notePath: string): number | undefined {
+    return this.data.publishedArticles?.[notePath]?.at;
+  }
+
+  // 作者在微信后台发表后点「已发布」才计一篇、计字数；再点一次撤销。
+  async setPublished(notePath: string, published: boolean): Promise<void> {
+    const now = Date.now();
+    const goal = this.data.weeklyGoal ?? 2;
+    const before = growthSummary(this.data.publishedArticles ?? {}, goal, now);
+    const next = { ...(this.data.publishedArticles ?? {}) };
+    if (published) next[notePath] = { chars: countArticleChars(await this.readNoteMarkdown(notePath).catch(() => "")), at: now };
+    else delete next[notePath];
+    this.data.publishedArticles = next;
+    await this.persist();
+    if (published) for (const message of growthMilestones(before, growthSummary(next, goal, now))) new Notice(`🌱 ${message}`, 6000);
+  }
+
+  async setNoteFrontmatter(notePath: string, values: Record<string, string | undefined>): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(notePath);
+    if (!(file instanceof TFile)) throw new Error("这篇笔记已移动或删除。");
+    await this.app.fileManager.processFrontMatter(file, frontmatter => {
+      for (const [key, value] of Object.entries(values)) {
+        if (value) frontmatter[key] = value;
+        else delete frontmatter[key];
+      }
+    });
+  }
+
+  noteFrontmatter(notePath: string): Record<string, unknown> {
+    const file = this.app.vault.getAbstractFileByPath(notePath);
+    return file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter ?? {} : {};
+  }
+
+  async writeCoverCrop(sourcePath: string, bytes: ArrayBuffer): Promise<string> {
+    const name = basename(sourcePath).replace(/\.[^./]+$/, "") + "-cover-900x383.png";
+    const target = await this.app.fileManager.getAvailablePathForAttachment(name, sourcePath);
+    await this.app.vault.createBinary(target, bytes);
+    return target;
+  }
+
   async persist(): Promise<void> {
     const write = this.persistChain.then(() => this.saveData(this.data));
     this.persistChain = write.catch(() => undefined);
@@ -595,6 +456,11 @@ export default class ObsidianAgentPlugin extends Plugin {
   }
 
   async rebindNotePath(oldPath: string, newPath: string): Promise<boolean> {
+    const published = this.data.publishedArticles?.[oldPath];
+    if (published && this.data.publishedArticles && !this.data.publishedArticles[newPath]) {
+      this.data.publishedArticles[newPath] = published;
+      delete this.data.publishedArticles[oldPath];
+    }
     const movedState = moveNoteStatePath(this.data.notes, oldPath, newPath);
     const movedTopics = moveTopicSourcePaths(this.data.topics, oldPath, newPath);
     if (!movedState && !movedTopics) return false;
@@ -606,10 +472,6 @@ export default class ObsidianAgentPlugin extends Plugin {
       if (movedTopics) moveTopicSourcePaths(this.data.topics, newPath, oldPath);
       throw error;
     }
-  }
-
-  findTopicByMessage(messageId: string): TopicIdea | undefined {
-    return findTopicBySourceMessage(this.data.topics, messageId);
   }
 
   findTopicById(topicId: string): TopicIdea | undefined {
@@ -629,19 +491,6 @@ export default class ObsidianAgentPlugin extends Plugin {
     });
   }
 
-  async saveTopicFromMessage(notePath: string, messageId: string): Promise<TopicIdea> {
-    const existing = this.findTopicByMessage(messageId);
-    if (existing) return existing;
-    const message = this.getNoteState(notePath).messages.find(candidate => candidate.id === messageId);
-    if (!message) throw new Error("这条回答已经不存在。");
-    return this.persistTopicMutation(() => saveMessageAsTopic(
-      this.data.topics,
-      notePath,
-      message,
-      () => randomUUID(),
-    ).topic);
-  }
-
   async saveManualTopic(title: string, sourceNotePath?: string): Promise<TopicIdea> {
     return this.persistTopicMutation(() => createManualTopic(
       this.data.topics,
@@ -656,86 +505,6 @@ export default class ObsidianAgentPlugin extends Plugin {
       const topic = renameTopicRecord(this.data.topics, topicId, title);
       if (topic.rating) topic.ratingStale = true;
     });
-  }
-
-  async setTopicPositioningProfile(path: string, markdown: string): Promise<void> {
-    if (!path.trim() || !markdown.trim()) throw new Error("请选择一份非空的账号定位 Markdown。");
-    const profilePath = path.trim();
-    const contentHash = sha256Text(markdown);
-    const changed = await this.persistTopicMutation(() => {
-      const previous = this.data.topicPositioningProfile;
-      if (previous?.path === profilePath && previous.contentHash === contentHash) return false;
-      this.data.topicPositioningProfile = { path: profilePath, contentHash, updatedAt: Date.now() };
-      this.markTopicRatingsStale();
-      return true;
-    });
-    if (changed) {
-      this.cancelTopicAnalysisRequests();
-      this.refreshTopicLibraryViews();
-    }
-  }
-
-  async markTopicRatingsStaleForPositioningFile(path: string): Promise<void> {
-    if (this.data.topicPositioningProfile?.path !== path) return;
-    const file = await this.readTopicPositioningFile(path);
-    if (!file) return;
-    const changed = await this.persistTopicMutation(() => {
-      const profile = this.data.topicPositioningProfile;
-      if (!profile || profile.path !== path || profile.contentHash === file.contentHash) return false;
-      profile.contentHash = file.contentHash;
-      profile.updatedAt = Date.now();
-      this.markTopicRatingsStale();
-      return true;
-    });
-    if (changed) {
-      this.cancelTopicAnalysisRequests();
-      this.refreshTopicLibraryViews();
-    }
-  }
-
-  private async rebindTopicPositioningProfile(oldPath: string, newPath: string): Promise<void> {
-    if (this.data.topicPositioningProfile?.path !== oldPath) return;
-    const changed = await this.persistTopicMutation(() => {
-      const profile = this.data.topicPositioningProfile;
-      if (!profile || profile.path !== oldPath) return false;
-      profile.path = newPath;
-      profile.updatedAt = Date.now();
-      this.markTopicRatingsStale();
-      return true;
-    });
-    if (changed) {
-      this.cancelTopicAnalysisRequests();
-      this.refreshTopicLibraryViews();
-    }
-  }
-
-  private async clearTopicPositioningProfileForDeletedFile(path: string): Promise<void> {
-    if (this.data.topicPositioningProfile?.path !== path) return;
-    const changed = await this.persistTopicMutation(() => {
-      if (this.data.topicPositioningProfile?.path !== path) return false;
-      delete this.data.topicPositioningProfile;
-      this.markTopicRatingsStale();
-      return true;
-    });
-    if (changed) {
-      this.cancelTopicAnalysisRequests();
-      this.refreshTopicLibraryViews();
-    }
-  }
-
-  private markTopicRatingsStale(): void {
-    for (const topic of this.data.topics) if (topic.rating) topic.ratingStale = true;
-  }
-
-  private cancelTopicAnalysisRequests(): void {
-    for (const { controller } of this.topicAnalysisRequests.values()) controller.abort();
-    this.topicAnalysisRequests.clear();
-  }
-
-  private async readTopicPositioningFile(path: string): Promise<{ path: string; contentHash: string } | undefined> {
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile) || file.extension !== "md" || file.path !== path) return undefined;
-    return { path: file.path, contentHash: sha256Text(await this.app.vault.read(file)) };
   }
 
   async setTopicDecision(topicId: string, value: import("./types").TopicDecisionValue, reason = "", correction = ""): Promise<void> {
@@ -753,54 +522,6 @@ export default class ObsidianAgentPlugin extends Plugin {
       delete topic.decision;
       topic.updatedAt = Date.now();
     });
-  }
-
-  async analyzeTopic(topicId: string, positioningMarkdown: string): Promise<void> {
-    const topic = this.findTopicById(topicId);
-    let profile = this.data.topicPositioningProfile;
-    if (!topic) throw new Error("这条选题已经不存在。");
-    if (!profile) throw new Error("请先选择并保存账号定位 Markdown。");
-    const positioningHash = sha256Text(positioningMarkdown);
-    if (profile.contentHash !== positioningHash) {
-      const changed = await this.persistTopicMutation(() => {
-        const currentProfile = this.data.topicPositioningProfile;
-        if (!currentProfile || currentProfile.path !== profile!.path) throw new Error("账号定位已变化，请重新开始分析。");
-        if (currentProfile.contentHash === positioningHash) return false;
-        currentProfile.contentHash = positioningHash;
-        currentProfile.updatedAt = Date.now();
-        this.markTopicRatingsStale();
-        return true;
-      });
-      if (changed) {
-        this.cancelTopicAnalysisRequests();
-        this.refreshTopicLibraryViews();
-      }
-      profile = this.data.topicPositioningProfile;
-    }
-    if (!profile || profile.contentHash !== positioningHash) throw new Error("账号定位已变化，请重新开始分析。");
-    if (positioningMarkdown.length > this.data.settings.maxContextChars || topic.content.length > this.data.settings.maxContextChars) throw new Error("账号定位或选题材料超过当前上下文上限；请先精简后再分析。");
-    const previousRequest = this.topicAnalysisRequests.get(topicId);
-    previousRequest?.controller.abort();
-    const controller = new AbortController();
-    const decisions = this.data.topics.map(({ title, decision }) => ({ title, decision: decision && { ...decision } }));
-    const snapshot: TopicAnalysisSnapshot = { topicId, title: topic.title, content: topic.content, profilePath: profile.path, profileHash: profile.contentHash, decisionVersion: topicDecisionVersion(decisions), token: randomUUID() };
-    this.topicAnalysisRequests.set(topicId, { token: snapshot.token, controller });
-    const agent = this.agentSettings.topicAnalysisAgent;
-    const model = this.agentSettings.topicAnalysisModel;
-    try {
-      const result = await withIsolatedStyleExtractionCwd(cwd => this.chatRuntime.runNoToolOneShot({ agent, cwd, model, signal: controller.signal, prompt: buildTopicAnalysisPrompt({ topic: snapshot, positioningMarkdown, profileHash: snapshot.profileHash, maxChars: this.data.settings.maxContextChars, decisions }) }));
-      const rating = parseTopicRating(result.text, { agent, model: model || "默认", profileHash: snapshot.profileHash, analyzedAt: Date.now() });
-      await this.persistTopicMutation(async () => {
-        const current = this.findTopicById(topicId);
-        const currentProfile = this.data.topicPositioningProfile;
-        const file = await this.readTopicPositioningFile(snapshot.profilePath);
-        if (!current || !acceptsTopicAnalysisResult({ snapshot, requestToken: this.topicAnalysisRequests.get(topicId)?.token, topic: current, profile: currentProfile, file, decisionVersion: topicDecisionVersion(this.data.topics) })) throw new Error("选题、账号定位或用户决定已变化，未覆盖为旧分析结果。");
-        current.rating = rating;
-        delete current.ratingStale;
-      });
-    } finally {
-      if (this.topicAnalysisRequests.get(topicId)?.token === snapshot.token) this.topicAnalysisRequests.delete(topicId);
-    }
   }
 
   async deleteTopic(topicId: string): Promise<void> {
@@ -848,51 +569,6 @@ export default class ObsidianAgentPlugin extends Plugin {
     await this.persist();
   }
 
-  async setMessageFeedback(notePath: string, messageId: string, rating?: "up" | "down"): Promise<void> {
-    const state = this.getNoteState(notePath);
-    const index = state.messages.findIndex(message => message.id === messageId && message.role === "assistant");
-    const message = state.messages[index];
-    if (!message) throw new Error("这条回答已经不存在。");
-    message.feedback = rating;
-    this.data.feedbackMemory = (this.data.feedbackMemory ?? []).filter(entry => entry.messageId !== messageId);
-    if (rating) {
-      const request = [...state.messages.slice(0, index)].reverse().find(item => item.role === "user")?.content ?? "";
-      this.data.feedbackMemory = recordChatFeedback(this.data.feedbackMemory, {
-        messageId,
-        rating,
-        request,
-        response: message.content,
-        createdAt: Date.now(),
-        agent: message.agent ?? "codex",
-        model: message.model,
-        skillName: message.skill?.name,
-      });
-    }
-    await this.persist();
-  }
-
-  async clearConversation(filePath: string): Promise<void> {
-    const state = this.getNoteState(filePath);
-    archiveActiveConversation(state, () => randomUUID());
-    await this.persist();
-  }
-
-  async openConversation(filePath: string, archivedConversationId?: string): Promise<void> {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile)) throw new Error("这篇历史笔记已经移动或删除。");
-    if (archivedConversationId) {
-      const restored = restoreArchivedConversation(
-        this.getNoteState(filePath),
-        archivedConversationId,
-        () => randomUUID(),
-      );
-      if (!restored) throw new Error("这段历史对话已经不存在。");
-      await this.persist();
-    }
-    await this.app.workspace.getLeaf(false).openFile(file);
-    await this.activateView();
-  }
-
   async discoverSkills(
     activeFilePath?: string,
     options?: { refresh?: boolean },
@@ -901,15 +577,6 @@ export default class ObsidianAgentPlugin extends Plugin {
     const notePath = activeFilePath
       ?? (activeFile instanceof TFile && activeFile.extension === "md" ? activeFile.path : undefined);
     return this.skillIndex.discover(notePath, options);
-  }
-
-  getSkillPathStatus(path: string): SkillPathStatus {
-    return this.skillIndex.getPathStatus(path);
-  }
-
-  async installSkill(source: string): Promise<void> {
-    await installLocalSkill(source, this.getVaultBasePath());
-    this.skillIndex.invalidate();
   }
 
   async compileThemeSource(source: ThemeCompileSource, agent: import("./types").ChatAgentId, model: string, signal?: AbortSignal) {
@@ -939,137 +606,6 @@ export default class ObsidianAgentPlugin extends Plugin {
     return null;
   }
 
-  resolveAssistantDropTarget(filePath: string, clientX: number, clientY: number): AssistantDropTarget {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile) || file.extension !== "md") {
-      return { kind: "rejected", reason: "原 Markdown 笔记已经移动或删除。" };
-    }
-
-    let hit: MarkdownView | null = null;
-    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
-      if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== filePath) continue;
-      const rect = leaf.view.containerEl.getBoundingClientRect();
-      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
-        hit = leaf.view;
-        break;
-      }
-    }
-    if (!hit) return { kind: "rejected", reason: "请拖到当前绑定笔记的正文编辑区。" };
-    if (hit.file?.path !== filePath) return { kind: "rejected", reason: "不能把内容拖到另一篇笔记。" };
-    if (hit.getMode() !== "source") return { kind: "rejected", reason: "阅读模式不能接收内容，请切换到编辑模式。" };
-
-    const pointElement = hit.containerEl.ownerDocument.elementFromPoint(clientX, clientY);
-    const editorRoot = pointElement?.closest(".cm-editor");
-    if (!(editorRoot instanceof HTMLElement) || !hit.containerEl.contains(editorRoot)) {
-      return { kind: "rejected", reason: "请拖到当前笔记的正文编辑区。" };
-    }
-    if (pointElement?.closest(".cm-gutters")) {
-      return { kind: "rejected", reason: "请拖到正文内容区，不要拖到行号栏。" };
-    }
-    const scroller = editorRoot.querySelector<HTMLElement>(".cm-scroller");
-    const content = editorRoot.querySelector<HTMLElement>(".cm-content");
-    if (!scroller || !content || !pointElement || !scroller.contains(pointElement)) {
-      return { kind: "rejected", reason: "请拖到当前笔记的正文内容区。" };
-    }
-    const bounds = scroller.getBoundingClientRect();
-    const contentBounds = content.getBoundingClientRect();
-    const inContent = content.contains(pointElement);
-    const inContentBlank = clientX >= contentBounds.left
-      && clientX <= contentBounds.right
-      && clientY > contentBounds.bottom
-      && clientY <= bounds.bottom;
-    if (!inContent && !inContentBlank) {
-      return { kind: "rejected", reason: "请拖到当前笔记的正文内容区。" };
-    }
-
-    const bridge = asCodeMirrorDropBridge((hit.editor as unknown as { cm?: unknown }).cm);
-    if (!bridge) {
-      return { kind: "cursor-fallback", view: hit, reason: "当前编辑器没有提供精确坐标能力。" };
-    }
-    const resolved = resolveLineDrop(bridge, { x: clientX, y: clientY }, { top: bounds.top, bottom: bounds.bottom });
-    if (resolved.kind === "fallback") {
-      return { kind: "cursor-fallback", view: hit, reason: resolved.reason };
-    }
-    return {
-      kind: "precise",
-      view: hit,
-      offset: resolved.offset,
-      markerTop: resolved.markerTop,
-      left: contentBounds.left,
-      right: contentBounds.right,
-    };
-  }
-
-  async insertAssistantBlock(
-    filePath: string,
-    markdown: string,
-    offset?: number,
-    targetView?: MarkdownView,
-  ): Promise<void> {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile) || file.extension !== "md") throw new Error("原 Markdown 笔记已经移动或删除。");
-    if (targetView && !this.app.workspace.getLeavesOfType("markdown").some(leaf => leaf.view === targetView)) {
-      throw new Error("目标编辑器已经关闭，请重新拖入。");
-    }
-    const view = targetView ?? this.findMarkdownView(filePath);
-    if (!view) throw new Error("请先打开这篇笔记，再插入内容。");
-    if (view.file?.path !== filePath) throw new Error("目标编辑器已经切换到另一篇笔记，请重新拖入。");
-    if (view.getMode() !== "source") throw new Error("请先把这篇笔记切换到编辑模式。");
-    const editor = view.editor;
-    const documentText = editor.getValue();
-    const insertionOffset = offset ?? editor.posToOffset(editor.getCursor());
-    if (!Number.isInteger(insertionOffset) || insertionOffset < 0 || insertionOffset > documentText.length) {
-      throw new Error("正文落点已经变化，请重新拖入。");
-    }
-    const insertion = buildMarkdownBlockInsertion(documentText, insertionOffset, markdown);
-    editor.replaceRange(insertion.text, editor.offsetToPos(insertionOffset));
-    editor.setCursor(editor.offsetToPos(insertion.cursorOffset));
-    editor.focus();
-  }
-
-  captureActiveSelection(): SelectionContext | null {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    if (!view?.file || !view.editor.getSelection().trim()) return null;
-    return this.captureSelection(view.editor, view.file);
-  }
-
-  private syncSelectionToOpenView(): void {
-    const context = this.captureActiveSelection();
-    if (!context) return;
-    const view = this.app.workspace.getLeavesOfType(VIEW_TYPE)[0]?.view;
-    if (view instanceof AgentView) view.setSelectionContext(context, false);
-  }
-
-  async replaceOriginalSelection(context: SelectionContext, replacement: string): Promise<void> {
-    const view = this.findMarkdownView(context.filePath);
-    if (!view) throw new Error("请先打开原笔记，再替换选中文字。");
-    const editor = view.editor;
-    replaceCapturedRange(editor, context, replacement);
-  }
-
-  computeSelectionReplacement(context: SelectionContext, markdown: string): string {
-    return computeFinalSelectionReplacement(context.text, markdown);
-  }
-
-  async insertAtCursor(filePath: string, markdown: string): Promise<void> {
-    const view = this.findMarkdownView(filePath);
-    if (!view) throw new Error("请先打开这篇笔记，再插入内容。");
-    const editor = view.editor;
-    editor.replaceRange(cleanAssistantMarkdown(markdown), editor.getCursor());
-    editor.focus();
-  }
-
-  async appendToNote(filePath: string, markdown: string): Promise<void> {
-    const view = this.findMarkdownView(filePath);
-    if (!view) throw new Error("请先打开这篇笔记，再追加内容。");
-    const editor = view.editor;
-    const line = editor.lastLine();
-    const end = { line, ch: editor.getLine(line).length };
-    editor.replaceRange(`\n\n${cleanAssistantMarkdown(markdown)}`, end);
-    editor.setCursor(editor.lastLine(), editor.getLine(editor.lastLine()).length);
-    editor.focus();
-  }
-
   async insertImage(filePath: string, asset: ImageAsset): Promise<void> {
     await this.insertImagePath(filePath, asset.filePath);
   }
@@ -1091,52 +627,6 @@ export default class ObsidianAgentPlugin extends Plugin {
       throw new Error(`无法通过文件签名确认图片完整性${inspection.issues.length ? `：${inspection.issues.join("；")}` : "。"}`);
     }
     return this.storeImage(filePath, bytes, file.name, inspection.mimeType, { source: "manual" });
-  }
-
-  async stageChatAttachments(notePath: string, messageId: string, files: readonly File[]): Promise<ChatAttachment[]> {
-    const inputError = validateChatAttachmentInputs(files);
-    if (inputError) throw new Error(inputError);
-    const noteName = safeSegment(notePath.split("/").pop()?.replace(/\.md$/i, "") ?? "note") || "note";
-    const folder = normalizePath(`attachments/agent/${noteName}/chat/${messageId}`);
-    await this.ensureFolder(folder);
-    const created: ChatAttachment[] = [];
-    try {
-      for (const file of files) {
-        const bytes = await file.arrayBuffer();
-        if (!bytes.byteLength || bytes.byteLength > CHAT_ATTACHMENT_MAX_BYTES) throw new Error(`“${file.name || "未命名附件"}”无法作为 Chat 上下文保存。`);
-        const inspected = inspectImage(bytes, { fileName: file.name, declaredMime: file.type });
-        if (file.type.startsWith("image/") && (!inspected.mimeType || !inspected.complete)) {
-          throw new Error(`“${file.name || "未命名图片"}”无法通过文件签名确认图片完整性。`);
-        }
-        const image = inspected.mimeType && inspected.complete ? inspected : undefined;
-        const originalName = chatAttachmentName(file.name);
-        let candidate = normalizePath(`${folder}/${originalName}`);
-        let suffix = 1;
-        while (this.app.vault.getAbstractFileByPath(candidate)) {
-          const dot = originalName.lastIndexOf(".");
-          const stem = dot > 0 ? originalName.slice(0, dot) : originalName;
-          const extension = dot > 0 ? originalName.slice(dot) : "";
-          candidate = normalizePath(`${folder}/${stem}-${suffix}${extension}`);
-          suffix += 1;
-        }
-        await this.app.vault.createBinary(candidate, bytes);
-        created.push({
-          id: randomUUID(),
-          name: originalName,
-          filePath: candidate,
-          mimeType: image?.mimeType ?? ((file.type || "application/octet-stream").trim().toLowerCase().replace(/[^a-z0-9.+/-]/g, "").slice(0, 127) || "application/octet-stream"),
-          byteLength: bytes.byteLength,
-          kind: image?.mimeType ? "image" : "file",
-        });
-      }
-      return created;
-    } catch (error) {
-      for (const attachment of created) {
-        const file = this.app.vault.getAbstractFileByPath(attachment.filePath);
-        if (file instanceof TFile) await this.app.vault.delete(file).catch(() => undefined);
-      }
-      throw error;
-    }
   }
 
   async syncReferencedImages(notePath: string, markdown: string): Promise<number> {
@@ -1167,7 +657,9 @@ export default class ObsidianAgentPlugin extends Plugin {
     messageId?: string,
     signal?: AbortSignal,
     imageSize: ImageSize = this.agentSettings.imageSize,
+    referencePaths: string[] = [],
   ): Promise<ImageAsset> {
+    const referenceImages = referencePaths.map(path => join(this.getVaultBasePath(), path));
     const outputDirectory = join(
       this.getVaultBasePath(),
       this.app.vault.configDir,
@@ -1185,6 +677,7 @@ export default class ObsidianAgentPlugin extends Plugin {
         size: imageSize,
         model: this.agentSettings.codexModel,
         reasoningEffort: this.agentSettings.codexReasoningEffort || undefined,
+        ...(referenceImages.length ? { referenceImages } : {}),
         signal,
       });
       const file = await readFile(result.filePath);
@@ -1367,17 +860,6 @@ export default class ObsidianAgentPlugin extends Plugin {
     return created;
   }
 
-  private captureSelection(editor: Editor, file: TFile): SelectionContext {
-    return {
-      filePath: file.path,
-      fileName: file.basename,
-      text: editor.getSelection(),
-      from: editor.getCursor("from") as CursorPosition,
-      to: editor.getCursor("to") as CursorPosition,
-      capturedAt: Date.now(),
-    };
-  }
-
   private async loadState(): Promise<void> {
     const initial = await readInitialPluginData(
       await this.loadData(),
@@ -1385,9 +867,7 @@ export default class ObsidianAgentPlugin extends Plugin {
       this.app.vault.configDir,
     );
     this.data = migratePersistedData(initial.data);
-    this.data.settings.hasImageApiKey = Boolean(await this.getImageApiKey());
-    this.data.settings.hasRelayKey = Boolean(await this.getRelayKey());
-    this.data.settings.hasCloudToken = Boolean(await this.getCloudToken());
+    // 侧栏用上次保存的连接标记。读取凭据会唤起系统钥匙串，留给用户发起的服务操作。
     let pairedAssetsChanged = false;
     for (const state of Object.values(this.data.notes)) {
       pairedAssetsChanged = ensureOriginalAssetPairs(state.assets, path => {
@@ -1461,12 +941,6 @@ class AgentSettingTab extends PluginSettingTab {
   private pendingCloudAccountName = "";
   private pendingCloudAppid = "";
   private pendingCloudAppsecret = "";
-  private workBuddyController: AbortController | null = null;
-  private workBuddyDisplayGeneration = 0;
-  private modelRefreshStatusEl: HTMLElement | null = null;
-  private modelRefreshButton: ButtonComponent | null = null;
-  private topicAnalysisModelSelect: HTMLSelectElement | null = null;
-
   constructor(app: App, private readonly plugin: ObsidianAgentPlugin) {
     super(app, plugin);
   }
@@ -1477,60 +951,33 @@ class AgentSettingTab extends PluginSettingTab {
     return group.createDiv({ cls: "oa-settings-group-content" });
   }
 
-  cancelWorkBuddyConnection(): void {
-    this.workBuddyController?.abort();
-  }
-
-  renderModelRefreshStatus(): void {
-    if (!this.modelRefreshStatusEl) return;
-    const labels: Record<import("./types").ChatAgentId, string> = { codex: "Codex", claude: "Claude", workbuddy: "WorkBuddy" };
-    const status = this.plugin.getModelRefreshStatus();
-    const text = (agent: import("./types").ChatAgentId): string => {
-      const current = status[agent];
-      if (current.state === "refreshing") return `${labels[agent]}：刷新中…`;
-      if (current.state === "updated") return `${labels[agent]}：已更新`;
-      if (current.state === "cached") return `${labels[agent]}：刷新失败，继续使用缓存`;
-      if (current.state === "failed") return `${labels[agent]}：刷新失败，暂无可用列表`;
-      return `${labels[agent]}：尚未刷新`;
-    };
-    this.modelRefreshStatusEl.setText(["模型列表状态：", ...(["codex", "claude", "workbuddy"] as const).map(text)].join("\n"));
-    const refreshing = (["codex", "claude", "workbuddy"] as const).some(agent => status[agent].state === "refreshing");
-    this.modelRefreshButton?.setDisabled(refreshing).setButtonText(refreshing ? "刷新中…" : "刷新模型列表");
-  }
-
-  refreshTopicAnalysisModelOptions(): void {
-    const select = this.topicAnalysisModelSelect;
-    if (!select?.isConnected) return;
-    select.replaceChildren();
-    for (const option of agentModelOptions(this.plugin.agentSettings.topicAnalysisAgent, this.plugin.data.discoveredAgentModels, this.plugin.agentSettings.topicAnalysisModel)) {
-      const element = document.createElement("option");
-      element.value = option.value;
-      element.text = option.label;
-      select.append(element);
-    }
-    select.value = this.plugin.agentSettings.topicAnalysisModel;
-  }
-
-  override hide(): void {
-    this.workBuddyDisplayGeneration += 1;
-    this.cancelWorkBuddyConnection();
-    super.hide();
-  }
-
   override display(): void {
-    this.workBuddyDisplayGeneration += 1;
-    this.cancelWorkBuddyConnection();
-    const displayGeneration = this.workBuddyDisplayGeneration;
     const { containerEl } = this;
     containerEl.empty();
     containerEl.createEl("p", {
       cls: "setting-item-description",
-      text: "Chat 使用你选择的 Agent 账号额度，WriteX 积分为 0。未连接的 Agent 不会静默回退；生图仍优先使用 Codex，OpenAI 图片 API Key 只作为你明确选择的备用路径。",
+      text: "排版、预览和复制微信格式免配置。使用草稿箱时，选择公众号连接方式。",
     });
-    const aiSettings = this.createSettingsGroup(containerEl, "AI设置");
-    new Setting(aiSettings)
+    const accountSettings = this.createSettingsGroup(containerEl, "公众号账号设置");
+    const topicSettings = this.createSettingsGroup(containerEl, "选题与统计");
+    new Setting(topicSettings)
+      .setName("每周目标")
+      .setDesc("按「统计」中的已发布记录计算。复制和存入草稿箱不计入。")
+      .addDropdown(dropdown => {
+        for (let count = 1; count <= 7; count += 1) dropdown.addOption(String(count), `${count} 篇`);
+        dropdown.setValue(String(this.plugin.data.weeklyGoal ?? 2)).onChange(async value => {
+          this.plugin.data.weeklyGoal = Number(value);
+          await this.plugin.persist();
+        });
+      });
+    new Setting(topicSettings)
+      .setName("本地选题库")
+      .setDesc("记录想法、关联文章、标记选题决定。")
+      .addButton(button => button.setButtonText("打开选题库").onClick(() => void this.plugin.activateTopicLibrary()));
+    const bodySettings = this.createSettingsGroup(containerEl, "图片与封面");
+    new Setting(bodySettings)
       .setName("Codex 可执行文件")
-      .setDesc("留空时自动检测 ChatGPT/Codex App 与常见安装路径。")
+      .setDesc("用于生图与可选的排版包编译。留空使用常见安装路径。")
       .addText(text => text
         .setPlaceholder("自动检测")
         .setValue(this.plugin.agentSettings.codexPath)
@@ -1548,180 +995,9 @@ class AgentSettingTab extends PluginSettingTab {
           button.setDisabled(false).setButtonText("检测");
         }
       }));
-    new Setting(aiSettings)
-      .setName("Claude Code 可执行文件")
-      .setDesc("留空时检测官方 claude CLI；不会调用 Claude 桌面 App 私有接口。")
-      .addText(text => text
-        .setPlaceholder("未连接")
-        .setValue(this.plugin.agentSettings.claudePath)
-        .onChange(async value => {
-          this.plugin.agentSettings.claudePath = value.trim();
-          await this.plugin.persist();
-        }))
-      .addButton(button => button.setButtonText("检测").onClick(async () => {
-        button.setDisabled(true).setButtonText("检测中…");
-        try {
-          new Notice(`Claude CLI 已检测：${await this.plugin.chatRuntime.check("claude")}`);
-        } catch (error) {
-          new Notice(errorMessage(error));
-        } finally {
-          button.setDisabled(false).setButtonText("检测");
-        }
-      }));
-    const workBuddyStatus = aiSettings.createEl("p", {
-      cls: "setting-item-description",
-      text: "连接检查不会发送写作请求或消耗模型额度；不会读取 WorkBuddy 桌面 App 的私有登录信息。",
-    });
-    let installRequired = false;
-    let showInstallInstructions = false;
-    let refreshWorkBuddyAction: (() => void) | null = null;
-    new Setting(aiSettings)
-      .setName("连接 WorkBuddy")
-      .setDesc("已有账号会直接复用；未登录时才打开腾讯官方授权页（中国站）。没有 CLI 时会显示“安装并连接”；已发现的 CLI 不会自动升级。")
-      .addButton(button => {
-        let detection = 0;
-        refreshWorkBuddyAction = () => {
-          const current = ++detection;
-          installRequired = false;
-          showInstallInstructions = false;
-          button.setDisabled(true).setButtonText("检查 WorkBuddy…");
-          void this.plugin.chatRuntime.workBuddyCliPath().then(() => {
-            if (displayGeneration !== this.workBuddyDisplayGeneration || current !== detection) return;
-            button.setDisabled(false).setButtonText("连接 WorkBuddy");
-          }).catch(() => {
-            if (displayGeneration !== this.workBuddyDisplayGeneration || current !== detection) return;
-            if (this.plugin.agentSettings.workbuddyPath.trim()) {
-              button.setDisabled(false).setButtonText("连接 WorkBuddy");
-              workBuddyStatus.setText("填写的 WorkBuddy CLI 路径不可执行。请修正或清空该路径；清空后才可选择安装。");
-              return;
-            }
-            if (process.platform !== "darwin") {
-              showInstallInstructions = true;
-              button.setDisabled(false).setButtonText("查看官方安装说明");
-              workBuddyStatus.setText("当前系统请先按 WorkBuddy 官方说明安装 CLI，再回来连接。");
-              return;
-            }
-            installRequired = true;
-            button.setDisabled(false).setButtonText("安装并连接");
-            workBuddyStatus.setText("未发现 WorkBuddy CLI。点击“安装并连接”才会下载并执行官方 macOS 安装器。");
-          });
-        };
-        refreshWorkBuddyAction();
-        return button.setButtonText("检查 WorkBuddy…").setDisabled(true).setCta().onClick(async () => {
-          if (showInstallInstructions) {
-            button.setDisabled(true).setButtonText("正在打开…");
-            try {
-              await this.plugin.openWorkBuddyInstallInstructions();
-              workBuddyStatus.setText("已打开 WorkBuddy 官方安装说明。安装完成后重新打开此设置页即可连接。");
-            } catch {
-              workBuddyStatus.setText("无法打开 WorkBuddy 官方安装说明，请稍后重试。");
-            } finally {
-              if (displayGeneration === this.workBuddyDisplayGeneration) button.setDisabled(false).setButtonText("查看官方安装说明");
-            }
-            return;
-          }
-          if (this.workBuddyController) {
-            this.workBuddyController.abort();
-            button.setDisabled(true).setButtonText("正在取消…");
-            workBuddyStatus.setText("正在取消 WorkBuddy 连接…");
-            return;
-          }
-          const controller = new AbortController();
-          this.workBuddyController = controller;
-          button.setButtonText("取消连接");
-          workBuddyStatus.setText(installRequired
-            ? "正在下载并执行 WorkBuddy 官方 macOS 安装器…"
-            : "正在检查 WorkBuddy；如未登录，将打开腾讯官方授权页（中国站）…");
-          try {
-            const status = await this.plugin.connectWorkBuddy(controller.signal, installRequired);
-            installRequired = false;
-            workBuddyStatus.setText(status === "existing-account"
-              ? "已连接已有 WorkBuddy 账号。账号有效期、服务可用性和额度将在实际对话时由 WorkBuddy 确认。"
-              : "WorkBuddy 授权已完成。账号有效期、服务可用性和额度将在实际对话时由 WorkBuddy 确认。");
-            new Notice("WorkBuddy 已连接。");
-          } catch (error) {
-            if (!controller.signal.aborted) {
-              workBuddyStatus.setText("WorkBuddy 连接未完成，可重试。");
-              new Notice(errorMessage(error));
-            }
-          } finally {
-            if (this.workBuddyController === controller) this.workBuddyController = null;
-            if (displayGeneration === this.workBuddyDisplayGeneration) {
-              if (controller.signal.aborted) workBuddyStatus.setText("已取消 WorkBuddy 连接，可重试。");
-              button.setDisabled(false).setButtonText(installRequired ? "安装并连接" : "连接 WorkBuddy");
-            }
-          }
-        });
-      });
-    new Setting(aiSettings)
-      .setName("WorkBuddy CLI 路径（可选）")
-      .setDesc("留空时自动发现 codebuddy/cbc。填写后只使用该路径；路径无效时不会静默切换到其他安装。")
-      .addText(text => text
-        .setPlaceholder("未连接")
-        .setValue(this.plugin.agentSettings.workbuddyPath)
-        .onChange(async value => {
-          this.plugin.agentSettings.workbuddyPath = value.trim();
-          await this.plugin.persist();
-          refreshWorkBuddyAction?.();
-        }));
-    new Setting(aiSettings)
-      .setName("选题分析 Agent")
-      .setDesc("独立于 Chat 的选择；模型列表会在启动后从本机 Agent 刷新，当前选择不会被覆盖。")
-      .addDropdown(dropdown => {
-        (["codex", "claude", "workbuddy"] as const).forEach(agent => dropdown.addOption(agent, agent === "workbuddy" ? "WorkBuddy" : agent === "codex" ? "Codex" : "Claude"));
-        return dropdown.setValue(this.plugin.agentSettings.topicAnalysisAgent).onChange(async value => {
-          this.plugin.agentSettings.topicAnalysisAgent = value as AgentSettings["topicAnalysisAgent"];
-          await this.plugin.persist(); this.display();
-        });
-      })
-      .addDropdown(dropdown => {
-        this.topicAnalysisModelSelect = dropdown.selectEl;
-        this.refreshTopicAnalysisModelOptions();
-        return dropdown.setValue(this.plugin.agentSettings.topicAnalysisModel).onChange(async value => {
-          this.plugin.agentSettings.topicAnalysisModel = value;
-          await this.plugin.persist();
-        });
-      });
-    new Setting(aiSettings)
-      .setName("模型列表")
-      .setDesc("自动刷新会保留你的主动选择；刷新失败时继续使用最近成功的缓存列表。")
-      .addButton(button => {
-        this.modelRefreshButton = button;
-        return button.setButtonText("刷新模型列表").onClick(async () => {
-          button.setDisabled(true).setButtonText("刷新中…");
-          try {
-            await this.plugin.refreshDiscoveredModels();
-            new Notice("模型列表已刷新。各提供方状态见下方。 ");
-          } catch (error) {
-            new Notice(errorMessage(error));
-          } finally {
-            this.renderModelRefreshStatus();
-          }
-        });
-      });
-    this.modelRefreshStatusEl = aiSettings.createEl("p", { cls: "setting-item-description" });
-    this.renderModelRefreshStatus();
-    new Setting(aiSettings)
-      .setName("发送给 Agent 的正文上限")
-      .setDesc("超出部分会截断，避免长文请求无限增长。")
-      .addText(text => text
-        .setValue(String(this.plugin.agentSettings.maxContextChars))
-        .onChange(async value => {
-          const parsed = Number.parseInt(value, 10);
-          if (!Number.isFinite(parsed)) return;
-          this.plugin.agentSettings.maxContextChars = Math.min(100000, Math.max(2000, parsed));
-          await this.plugin.persist();
-        }));
-    new Setting(aiSettings)
-      .setName("允许 Codex 联网检索")
-      .setDesc("默认关闭。开启后仅 Codex Chat 可使用已验证的原生联网检索；Claude 与 WorkBuddy 保持禁网，不会静默切换 Agent。设置开启不代表本轮已检索。")
-      .addToggle(toggle => toggle.setValue(this.plugin.agentSettings.codexWebSearchEnabled).onChange(async value => {
-        this.plugin.agentSettings.codexWebSearchEnabled = value;
-        await this.plugin.persist();
-      }));
-    new Setting(aiSettings)
+    new Setting(bodySettings)
       .setName("OpenAI 图片 API Key")
-      .setDesc(this.plugin.agentSettings.hasImageApiKey ? "已保存。仅在你点击“使用我的 OpenAI API”时调用。" : "可选备用路径；不会从 Agent 静默切换过来。")
+      .setDesc(this.plugin.agentSettings.hasImageApiKey ? "密钥保存在 Obsidian 安全存储中。选择 OpenAI 图片 API 生图时按量计费。" : "可选。选择 OpenAI 图片 API 生图时按量计费。")
       .addText(text => {
         text.inputEl.type = "password";
         text.setPlaceholder(this.plugin.agentSettings.hasImageApiKey ? "••••••••" : "sk-…");
@@ -1742,14 +1018,14 @@ class AgentSettingTab extends PluginSettingTab {
         new Notice("图片 API Key 已清除。");
         this.display();
       }));
-    new Setting(aiSettings)
+    new Setting(bodySettings)
       .setName("图片模型")
       .setDesc("默认使用 GPT Image 2；也可以填入账号可用的其他图片模型。")
       .addText(text => text.setValue(this.plugin.agentSettings.imageModel).onChange(async value => {
         this.plugin.agentSettings.imageModel = value.trim() || DEFAULT_SETTINGS.imageModel;
         await this.plugin.persist();
       }));
-    new Setting(aiSettings)
+    new Setting(bodySettings)
       .setName("图片尺寸")
       .addDropdown(dropdown => dropdown
         .addOption("1536x1024", "横图 3:2")
@@ -1761,7 +1037,38 @@ class AgentSettingTab extends PluginSettingTab {
           await this.plugin.persist();
         }));
 
-    const accountSettings = this.createSettingsGroup(containerEl, "公众号账号设置");
+    const compileSettings = this.createSettingsGroup(containerEl, "排版包编译");
+    const agent = this.plugin.agentSettings.activeChatAgent;
+    new Setting(compileSettings)
+      .setName("编译工具")
+      .setDesc("从 Skill、Markdown 或 HTML 编译排版包时使用，执行前需要确认。安装和导入主题包无需编译。")
+      .addDropdown(dropdown => {
+        for (const [id, label] of Object.entries(AGENT_LABELS)) dropdown.addOption(id, label);
+        dropdown.setValue(agent).onChange(async value => {
+          this.plugin.agentSettings.activeChatAgent = value as ChatAgentId;
+          await this.plugin.persist();
+          this.display();
+        });
+      });
+    if (agent !== "codex") {
+      const pathKey = agent === "claude" ? "claudePath" : "workbuddyPath";
+      new Setting(compileSettings)
+        .setName(`${AGENT_LABELS[agent]} 可执行文件`)
+        .addText(text => text.setPlaceholder("留空使用常见安装路径")
+          .setValue(this.plugin.agentSettings[pathKey]).onChange(async value => {
+            this.plugin.agentSettings[pathKey] = value.trim();
+            await this.plugin.persist();
+          }));
+    }
+    new Setting(compileSettings)
+      .setName(`${AGENT_LABELS[agent]} 模型`)
+      .setDesc(agent === "codex" ? "与 Codex 生图共用此模型配置。" : "使用此工具编译排版包的模型。")
+      .addText(text => text.setPlaceholder("工具默认模型")
+        .setValue(configuredAgentModel(this.plugin.agentSettings, agent)).onChange(async value => {
+          setConfiguredAgentModel(this.plugin.agentSettings, agent, value.trim());
+          await this.plugin.persist();
+        }));
+
     new Setting(accountSettings)
       .setName("默认作者")
       .setDesc("文章 Frontmatter 中的 author 优先。")
@@ -1791,7 +1098,7 @@ class AgentSettingTab extends PluginSettingTab {
       });
       new Setting(accountSettings)
         .setName("Relay URL")
-        .setDesc("非本机地址必须使用 HTTPS。不会自动导入 WorkBuddy 配置。")
+        .setDesc("非本机地址必须使用 HTTPS。")
         .addText(text => text
           .setPlaceholder("https://relay.example.com")
           .setValue(this.plugin.agentSettings.relayUrl)
@@ -1801,7 +1108,7 @@ class AgentSettingTab extends PluginSettingTab {
           }));
       new Setting(accountSettings)
         .setName("Relay Key")
-        .setDesc(this.plugin.agentSettings.hasRelayKey ? "已保存到 Obsidian SecretStorage。" : "只保存到 Obsidian SecretStorage，不进入 data.json。")
+        .setDesc(this.plugin.agentSettings.hasRelayKey ? "有保存记录。点「检查」验证当前连接。" : "凭据存入 Obsidian SecretStorage，排除在 data.json 之外。")
         .addText(text => {
           text.inputEl.type = "password";
           text.setPlaceholder(this.plugin.agentSettings.hasRelayKey ? "••••••••" : "输入 Relay Key");
@@ -1854,7 +1161,7 @@ class AgentSettingTab extends PluginSettingTab {
       new Setting(cloudSettings)
         .setName("免费体验")
         .setDesc(this.plugin.agentSettings.hasCloudToken
-          ? "体验账户已连接。设备令牌和匿名安装凭证只保存在 Obsidian SecretStorage。"
+          ? "体验账户有连接记录。使用服务时从 Obsidian SecretStorage 读取凭据。"
           : "开始时余额为 0；第一个公众号真实验证成功后一次性赠送 8 个体验积分。")
         .addButton(button => button
           .setButtonText(this.plugin.agentSettings.hasCloudToken ? "恢复连接" : "开始免费体验")
@@ -1991,22 +1298,11 @@ class AgentSettingTab extends PluginSettingTab {
         }
       }
     }
-    const otherSettings = this.createSettingsGroup(containerEl, "其它");
-    if (!otherSettings.childElementCount) otherSettings.parentElement?.remove();
   }
-}
-
-function cleanAssistantMarkdown(value: string): string {
-  return normalizeAssistantMarkdown(value);
 }
 
 function safeSegment(value: string): string {
   return value.replace(/[\\/:*?"<>|#^[\]]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80);
-}
-
-function chatAttachmentName(value: string): string {
-	const name = safeSegment(value).slice(0, 160);
-	return name && name !== "." && name !== ".." ? name : "attachment";
 }
 
 function imageExtension(mimeType: string, name: string): string {

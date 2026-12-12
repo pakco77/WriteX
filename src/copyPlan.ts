@@ -224,3 +224,12 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
 }
+
+// 一键复制：能直接复制就直接复制；只差静态大图（如 ChatGPT 生成的 1～2 MB PNG）就自动压缩；
+// 损坏图片、动态 GIF、剪贴板超预算这类需要作者拿主意的，才返回 null 打开选择弹窗。
+export function autoCopyChoice(plan: CopyPlan): "inline" | "optimize" | null {
+  if (plan.canDirectCopy) return "inline";
+  const onlyStatic = plan.images.every(image => image.path === "inline" || image.path === "optimize-static");
+  const otherBlocks = plan.issues.some(issue => issue.level === "block");
+  return onlyStatic && !otherBlocks ? "optimize" : null;
+}

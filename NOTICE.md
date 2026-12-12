@@ -13,9 +13,13 @@ WriteX plugin source is distributed under AGPL-3.0-only. See `LICENSE`.
 
 ## Theme packages
 
-Downloadable themes are distributed separately from <https://github.com/pakco77/writex-theme-packs> with package-level source, author, license, modification, and checksum records. Six converted `gzh-design-skill` themes remain AGPL-3.0; the Cyberpunk conversion remains MIT. The plugin repository contains only the catalog metadata and validation/runtime code required to install them explicitly.
+Downloadable themes are distributed separately from <https://github.com/pakco77/writex-theme-packs> with package-level source, author, license, modification, and checksum records. Six converted `gzh-design-skill` themes remain AGPL-3.0; the Cyberpunk conversion remains MIT. The plugin includes the catalog and installation code for these optional downloads.
 
-The built-in default and Xiaohei themes are original WriteX components covered by this repository's license.
+WriteX bundles the original Default, Xiaohei, Compact and five editorial themes, plus two adapted templates. The editable JSON packages under src/editorial include provenance and licences: Jiamu and Moyu Xiaoli’s Terracotta Tech (AGPL-3.0-or-later, see jiamu-archive.LICENSE), and NeuraPress / tianyaxiang’s Smartisan (MIT, see neurapress.LICENSE).
+
+## Bundled Markdown parser
+
+Body-formatting edits use `@lezer/markdown`, `@lezer/common`, and `@lezer/highlight` (Marijn Haverbeke and contributors, MIT). The installed bundle includes their original license notices.
 
 ## External products and marks
 

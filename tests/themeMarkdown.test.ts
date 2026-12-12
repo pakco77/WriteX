@@ -109,3 +109,10 @@ test("theme Markdown parses quotes, lists, fenced code, rules, and tables", () =
   assert.equal(table?.kind === "table" ? table.header.length : 0, 2);
   assert.equal(table?.kind === "table" ? table.rows.length : 0, 1);
 });
+
+test("WriteX material callouts never reach preview, copy or draft rendering", () => {
+  const nodes = parseThemeMarkdown("正文第一段。\n\n> [!writex-material]- WriteX 素材 · 不进入排版和同步\n> #### 开头\n> - 问：私人细节\n>   答：只给自己看的素材 ![图](secret.png)\n");
+  const serialized = JSON.stringify(nodes);
+  assert.match(serialized, /正文第一段/);
+  assert.doesNotMatch(serialized, /只给自己看的素材|私人细节|secret\.png/);
+});

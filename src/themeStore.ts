@@ -219,8 +219,8 @@ export class ThemeStore {
   }
 
   async delete(id: string): Promise<void> {
-    if (getBuiltinTheme(id)) throw new Error(`内置主题 ${id} 不能删除`);
     const record = this.records.find(item => item.id === id);
+    if (!record && getBuiltinTheme(id)) throw new Error(`内置主题 ${id} 不能删除`);
     if (!record) return;
     const path = this.themePath(id);
     await this.backup(record, path);

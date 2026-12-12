@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "manifest": {
+    "id": "contact-print",
+    "name": "暗房图志",
+    "version": "1.0.0",
+    "author": "WriteX",
+    "license": "AGPL-3.0",
+    "sourceUrl": "https://github.com/pakco77/writex-theme-packs",
+    "description": "摄影、展览与作品集。炭黑衬纸给画面留出整幅宽度，图注用短色标与图片对齐。",
+    "minWriteXVersion": "0.6.2"
+  },
+  "tokens": {
+    "paper": "#212422",
+    "ink": "#F5F1E8",
+    "body": "#DDDCD5",
+    "muted": "#B8BDB5",
+    "accent": "#E8B18B",
+    "line": "#515853",
+    "wash": "#313632"
+  },
+  "palettes": [
+    {
+      "id": "baryta",
+      "name": "白相纸",
+      "tokens": {
+        "paper": "#FAFAF6",
+        "ink": "#222522",
+        "body": "#353B36",
+        "muted": "#556359",
+        "accent": "#874628",
+        "line": "#C8CFC7",
+        "wash": "#EAF0E8"
+      }
+    }
+  ],
+  "components": {
+    "document": {
+      "template": "<section style=\"box-sizing:border-box;max-width:677px;margin:0 auto;padding:16px 18px;background:{{tokens.paper}};color:{{tokens.body}};font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;font-size:16px;line-height:1.8;text-align:left;overflow-wrap:break-word\">{{children}}</section>"
+    },
+    "articleHeader": {
+      "template": "<section style=\"margin:4px 0 22px;border-bottom:1px solid {{tokens.line}};padding:0 0 14px\"><h1 style=\"margin:0;line-height:1.38;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;font-size:28px;font-weight:550;letter-spacing:1px;color:{{tokens.ink}}\">{{children}}</h1><p style=\"margin:10px 0 0;font-size:15px;line-height:1.7;color:{{tokens.muted}}\">{{summary}}</p></section>"
+    },
+    "heading1": {
+      "template": "<section style=\"margin:4px 0 22px;border-bottom:1px solid {{tokens.line}};padding:0 0 14px\"><h1 style=\"margin:0;line-height:1.38;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;font-size:28px;font-weight:550;letter-spacing:1px;color:{{tokens.ink}}\">{{children}}</h1></section>"
+    },
+    "heading2": {
+      "template": "<section style=\"margin:28px 0 12px\"><span style=\"display:block;width:30px;border-top:2px solid {{tokens.accent}};padding-top:4px;font-family:SFMono-Regular,Consolas,monospace;font-size:13px;color:{{tokens.accent}}\">{{index}}</span><h2 style=\"margin:2px 0 0;font-size:20px;line-height:1.5;font-weight:500;color:{{tokens.ink}}\">{{children}}</h2></section>"
+    },
+    "heading3": {
+      "template": "<h3 style=\"margin:24px 0 10px;color:{{tokens.ink}};font-size:17px;line-height:1.55;font-weight:500\">{{children}}</h3>"
+    },
+    "heading4": {
+      "template": "<h4 style=\"margin:16px 0 8px;font-size:16px;line-height:1.5;color:{{tokens.ink}}\">{{children}}</h4>"
+    },
+    "heading5": {
+      "template": "<h5 style=\"margin:16px 0 8px;font-size:16px;line-height:1.5;color:{{tokens.ink}}\">{{children}}</h5>"
+    },
+    "heading6": {
+      "template": "<h6 style=\"margin:16px 0 8px;font-size:16px;line-height:1.5;color:{{tokens.ink}}\">{{children}}</h6>"
+    },
+    "paragraph": {
+      "template": "<p style=\"margin:12px 0\">{{children}}</p>"
+    },
+    "strong": {
+      "template": "<strong style=\"font-weight:700\">{{children}}</strong>"
+    },
+    "emphasis": {
+      "template": "<em style=\"font-style:normal;border-bottom:1px solid {{tokens.accent}}\">{{children}}</em>"
+    },
+    "delete": {
+      "template": "<span style=\"color:{{tokens.muted}};text-decoration:line-through\">{{children}}</span>"
+    },
+    "blockquote": {
+      "template": "<blockquote style=\"margin:20px 0;padding-left:13px;border-left:1px solid {{tokens.accent}};color:{{tokens.muted}}\">{{children}}</blockquote>"
+    },
+    "unorderedList": {
+      "template": "<ul style=\"margin:12px 0 18px;padding-left:1.55em;text-align:left\">{{children}}</ul>"
+    },
+    "orderedList": {
+      "template": "<ol style=\"margin:12px 0 18px;padding-left:1.55em;text-align:left\">{{children}}</ol>"
+    },
+    "listItem": {
+      "template": "<li style=\"margin:5px 0\">{{children}}</li>"
+    },
+    "link": {
+      "template": "<a href=\"{{src}}\" style=\"color:inherit;text-decoration:underline;border-bottom:1px solid {{tokens.accent}}\">{{children}}</a>"
+    },
+    "image": {
+      "template": "<section style=\"text-align:center;margin:22px -12px 0\"><img src=\"{{src}}\" alt=\"{{alt}}\" style=\"display:block;max-width:100%;height:auto;margin:0 auto\"></section>"
+    },
+    "imageCaption": {
+      "template": "<p style=\"font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;font-size:13px;line-height:1.6;color:{{tokens.muted}};margin:9px 0 22px;padding-left:9px;border-left:2px solid {{tokens.accent}};text-align:left\">{{caption}}</p>"
+    },
+    "inlineCode": {
+      "template": "<code style=\"font-family:SFMono-Regular,Consolas,monospace;font-size:0.9em;padding:1px 4px;background:{{tokens.wash}};color:{{tokens.ink}}\">{{content}}</code>"
+    },
+    "codeBlock": {
+      "template": "<pre style=\"max-width:100%;box-sizing:border-box;margin:18px 0;padding:14px;overflow-x:auto;text-align:left;white-space:pre;background:{{tokens.wash}};color:{{tokens.ink}};font-family:SFMono-Regular,Consolas,monospace;font-size:14px;line-height:1.6\"><code>{{content}}</code></pre>"
+    },
+    "horizontalRule": {
+      "template": "<hr style=\"width:30px;margin:30px 0;border:0;border-top:2px solid {{tokens.accent}}\">"
+    },
+    "table": {
+      "template": "<section style=\"max-width:100%;overflow-x:auto;margin:20px 0\"><table style=\"width:100%;border-collapse:collapse;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;font-size:14px;line-height:1.6;text-align:left\">{{children}}</table></section>"
+    },
+    "tableHead": {
+      "template": "<thead style=\"background:{{tokens.wash}};color:{{tokens.ink}}\">{{children}}</thead>"
+    },
+    "tableBody": {
+      "template": "<tbody>{{children}}</tbody>"
+    },
+    "tableRow": {
+      "template": "<tr>{{children}}</tr>"
+    },
+    "tableHeaderCell": {
+      "template": "<th style=\"padding:8px 10px;text-align:left;vertical-align:top;font-weight:700;border-bottom:1px solid {{tokens.accent}}\">{{children}}</th>"
+    },
+    "tableCell": {
+      "template": "<td style=\"padding:8px 10px;text-align:left;vertical-align:top;border-bottom:1px solid {{tokens.line}}\">{{children}}</td>"
+    },
+    "calloutNote": {
+      "template": "<section style=\"margin:20px 0;padding:10px 14px;background:{{tokens.wash}};border-top:1px solid {{tokens.line}}\"><p style=\"font-size:12px;line-height:1.5;font-weight:700;margin:0 0 4px;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;color:{{tokens.accent}}\">{{title}}</p>{{children}}</section>"
+    },
+    "calloutTip": {
+      "template": "<section style=\"margin:20px 0;padding:10px 14px;background:{{tokens.wash}};border-left:3px solid {{tokens.accent}}\"><p style=\"font-size:12px;line-height:1.5;font-weight:700;margin:0 0 4px;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;color:{{tokens.accent}}\">{{title}}</p>{{children}}</section>"
+    },
+    "calloutWarning": {
+      "template": "<section style=\"margin:20px 0;padding:10px 14px;background:#FFFBEB;color:#663C10;border-left:3px solid #B7791F\"><p style=\"font-size:12px;line-height:1.5;font-weight:700;margin:0 0 4px;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Microsoft YaHei,sans-serif;color:#874807\">{{title}}</p>{{children}}</section>"
+    },
+    "quoteCard": {
+      "template": "<section style=\"margin:28px 0;padding:5px 0;border-top:1px solid {{tokens.line}};border-bottom:1px solid {{tokens.line}};color:{{tokens.ink}};font-size:21px;line-height:1.7\">{{children}}</section>"
+    }
+  },
+  "mapping": {
+    "document": "document",
+    "articleHeader": "articleHeader",
+    "heading1": "heading1",
+    "heading2": "heading2",
+    "heading3": "heading3",
+    "heading4": "heading4",
+    "heading5": "heading5",
+    "heading6": "heading6",
+    "paragraph": "paragraph",
+    "strong": "strong",
+    "emphasis": "emphasis",
+    "delete": "delete",
+    "blockquote": "blockquote",
+    "unorderedList": "unorderedList",
+    "orderedList": "orderedList",
+    "listItem": "listItem",
+    "link": "link",
+    "image": "image",
+    "imageCaption": "imageCaption",
+    "inlineCode": "inlineCode",
+    "codeBlock": "codeBlock",
+    "horizontalRule": "horizontalRule",
+    "table": "table",
+    "tableHead": "tableHead",
+    "tableBody": "tableBody",
+    "tableRow": "tableRow",
+    "tableHeaderCell": "tableHeaderCell",
+    "tableCell": "tableCell",
+    "calloutNote": "calloutNote",
+    "calloutTip": "calloutTip",
+    "calloutWarning": "calloutWarning",
+    "quoteCard": "quoteCard"
+  }
+}

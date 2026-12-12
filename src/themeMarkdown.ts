@@ -1,19 +1,24 @@
+import { removeMaterialCallouts } from "./articleFlow.ts";
+
 export type InlineNode =
   | { kind: "text"; value: string }
   | { kind: "strong"; children: InlineNode[] }
   | { kind: "emphasis"; children: InlineNode[] }
   | { kind: "delete"; children: InlineNode[] }
-  | { kind: "inlineCode"; value: string }
+  | { kind: "layoutTerm" | "layoutMetric"; value: string; bold?: true }
+  | { kind: "inlineCode"; value: string; inferred?: true }
   | { kind: "link"; destination: string; children: InlineNode[] };
 
 export type HeadingKind = "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6";
 
+type OriginalParagraph = { kind: "paragraph"; inline: InlineNode[]; sourceText: string };
+
 export type ThemeMarkdownNode =
-  | { kind: HeadingKind; inline: InlineNode[]; sourceText: string }
-  | { kind: "paragraph"; inline: InlineNode[]; sourceText: string }
+  | { kind: HeadingKind; inline: InlineNode[]; sourceText: string; inferred?: true }
+  | OriginalParagraph
   | { kind: "blockquote"; children: ThemeMarkdownNode[] }
-  | { kind: "calloutNote" | "calloutTip" | "calloutWarning"; title: string; children: ThemeMarkdownNode[] }
-  | { kind: "quoteCard"; children: ThemeMarkdownNode[] }
+  | { kind: "calloutNote" | "calloutTip" | "calloutWarning"; title: string; children: ThemeMarkdownNode[]; original?: OriginalParagraph }
+  | { kind: "quoteCard"; children: ThemeMarkdownNode[]; original?: OriginalParagraph }
   | { kind: "unorderedList" | "orderedList"; items: ThemeMarkdownNode[][] }
   | { kind: "codeBlock"; language: string; value: string }
   | { kind: "image"; source: string; alt: string }
@@ -120,7 +125,11 @@ export function parseInlineMarkdown(source: string): InlineNode[] {
     }
     if ((source[cursor] === "*" || source[cursor] === "_") && source[cursor + 1] !== source[cursor]) {
       const marker = source[cursor];
-      const end = source.indexOf(marker, cursor + 1);
+      let end = source.indexOf(marker, cursor + 1);
+      // Underscores inside technical identifiers are text, not emphasis delimiters.
+      const inIdentifier = (i: number) => /[A-Za-z0-9]/.test(source[i - 1] ?? "") && /[A-Za-z0-9]/.test(source[i + 1] ?? "");
+      if (marker === "_" && inIdentifier(cursor)) end = -1;
+      while (marker === "_" && end >= 0 && inIdentifier(end)) end = source.indexOf(marker, end + 1);
       if (end > cursor + 1) {
         nodes.push({ kind: "emphasis", children: parseInlineMarkdown(source.slice(cursor + 1, end)) });
         cursor = end + 1;
@@ -326,7 +335,8 @@ function parseQuoteBlock(quoteLines: string[]): ThemeMarkdownNode {
 }
 
 export function parseThemeMarkdown(markdown: string): ThemeMarkdownNode[] {
-  return parseBlocks(stripThemeFrontmatter(markdown).replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n"));
+  // WriteX 素材区块只给作者自己看，预览、复制、草稿同步都不渲染。
+  return parseBlocks(removeMaterialCallouts(stripThemeFrontmatter(markdown).replaceAll("\r\n", "\n").replaceAll("\r", "\n")).split("\n"));
 }
 
 export function extractThemeImageSources(markdown: string): string[] {
@@ -334,7 +344,7 @@ export function extractThemeImageSources(markdown: string): string[] {
   const visit = (nodes: ThemeMarkdownNode[]): void => {
     for (const node of nodes) {
       if (node.kind === "image") sources.add(node.source);
-      else if (node.kind === "blockquote") visit(node.children);
+      else if ("children" in node) visit(node.children);
       else if (node.kind === "unorderedList" || node.kind === "orderedList") node.items.forEach(visit);
     }
   };

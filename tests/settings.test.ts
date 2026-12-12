@@ -88,24 +88,10 @@ test("invalid persisted Agent falls back while an explicit future model survives
   assert.equal(settings.codexReasoningEffort, "");
 });
 
-test("topic analysis model uses the selected Agent's dynamic catalog without changing Chat preferences", async () => {
+test("local topic board no longer asks for a model or rebuilds the old analysis dropdown", async () => {
   const main = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
-  const setting = main.match(/setName\("选题分析 Agent"\)[\s\S]*?new Setting\(aiSettings\)\n      \.setName\("模型列表"\)/)?.[0] ?? "";
-  assert.match(setting, /this\.refreshTopicAnalysisModelOptions\(\)/);
-  assert.match(setting, /\.addDropdown\(dropdown => \{/);
-  assert.match(setting, /this\.plugin\.agentSettings\.topicAnalysisModel = value/);
-  assert.doesNotMatch(setting, /\.addText\(text => text\s*\n\s*\.setPlaceholder\("默认模型/);
-  assert.doesNotMatch(setting, /topicAnalysisModel = this\.plugin\.agentSettings\.(?:codexModel|claudeModel|workbuddyModel)/);
-});
-
-test("a successful model refresh rebuilds only the open analysis-model dropdown", async () => {
-  const main = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
-  const setting = main.match(/setName\("选题分析 Agent"\)[\s\S]*?new Setting\(aiSettings\)\n      \.setName\("模型列表"\)/)?.[0] ?? "";
-  assert.match(setting, /this\.topicAnalysisModelSelect = dropdown\.selectEl/);
-  assert.match(main, /await this\.persist\(\);\s*this\.agentSettingTab\?\.refreshTopicAnalysisModelOptions\(\);/);
-  assert.match(main, /refreshTopicAnalysisModelOptions\(\): void \{[\s\S]*?agentModelOptions\(this\.plugin\.agentSettings\.topicAnalysisAgent, this\.plugin\.data\.discoveredAgentModels, this\.plugin\.agentSettings\.topicAnalysisModel\)/);
-  const refresh = main.match(/refreshTopicAnalysisModelOptions\(\): void \{[\s\S]*?\n  \}/)?.[0] ?? "";
-  assert.doesNotMatch(refresh, /this\.display\(\)/);
+  assert.doesNotMatch(main,/选题分析 Agent|refreshTopicAnalysisModelOptions|refreshDiscoveredModels/);
+  assert.match(main,/打开选题库/);
 });
 
 test("v1 data migrates to v6 without losing Chat, assets, sessions, skills, feedback, Relay, or legacy render evidence", () => {
@@ -279,4 +265,20 @@ test("every v1-v5 fixture retains persisted writing records and integrations whi
     assert.equal(migrated.writingStyleProfile, undefined, `v${version} invalid style`);
     assert.equal(migrated.notes["无效.md"]?.writingStyleEnabled, undefined, `v${version} invalid toggle`);
   }
+});
+
+test("启动和本地排版不读取系统凭据，保留连接标记；使用服务时按需取值", async () => {
+  const read = (name:string)=>readFile(new URL("../src/"+name+".ts",import.meta.url),"utf8");
+  const [main, sync, ...local] = await Promise.all(["main","sync","view","studio","visualExport","visualExportMedia"].map(read));
+  const load = main.slice(main.indexOf("private async loadState()"), main.indexOf("private async storeImage("));
+  assert.match(load,/migratePersistedData\(initial\.data\)/);
+  const startup = main.slice(main.indexOf("override async onload()"), main.indexOf("override onunload()"));
+  assert.doesNotMatch([startup,load,...local].join("\n"),/secretStorage|getImageApiKey\(|getRelayKey\(|getCloudToken\(|getOrCreateCloudInstallationToken\(/);
+  const migrated=migratePersistedData({version:6,settings:{hasImageApiKey:true,hasRelayKey:true,hasCloudToken:true}});
+  assert.equal(migrated.settings.hasImageApiKey,true);
+  assert.equal(migrated.settings.hasRelayKey,true);
+  assert.equal(migrated.settings.hasCloudToken,true);
+  assert.match(sync,/await plugin\.getRelayKey\(\)/);
+  assert.match(sync,/await plugin\.getCloudToken\(\)/);
+  assert.match(main,/async generateImageWithOpenAI[\s\S]*?await this\.getImageApiKey\(\)/);
 });

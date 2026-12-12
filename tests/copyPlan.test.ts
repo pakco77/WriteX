@@ -100,3 +100,12 @@ test("only unrecoverable images are offered for safe exclusion", () => {
   assert.equal(plan.images[1]?.problem?.status, "repairable");
   assert.deepEqual(plan.excludableImages.map(item => item.source), ["broken.png"]);
 });
+
+test("v0.8 copy goes straight through when it can, auto-compresses large static images, and only asks for real decisions", async () => {
+  const { autoCopyChoice } = await import("../src/copyPlan.ts");
+  const plan = (images: CopyPlanImageInput[]) => buildCopyPlan({ articleCharacters: 100, layoutLabel: "小黑", baseHtmlBytes: 1000, images });
+  assert.equal(autoCopyChoice(plan([image("small.png", 200 * 1024)])), "inline");
+  assert.equal(autoCopyChoice(plan([image("small.png", 200 * 1024), image("chatgpt.png", 1.8 * 1024 * 1024)])), "optimize");
+  assert.equal(autoCopyChoice(plan([image("broken.png", 100, { complete: false })])), null);
+  assert.equal(autoCopyChoice(plan([image("big.gif", 9 * 1024 * 1024, { mimeType: "image/gif", animated: true })])), null);
+});

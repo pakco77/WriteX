@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
-import { access, chmod, mkdtemp, rm } from "node:fs/promises";
+import { access, chmod, mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { CodexRuntime, CodexTurnRequest, CodexTurnResult } from "./codex.ts";
@@ -72,6 +72,39 @@ interface ExternalAgentArgsRequest {
   prompt: string;
   model?: string;
   sessionId?: string;
+  effort?: string;
+}
+
+// Claude Code 与 WorkBuddy（codebuddy）都支持 --effort；档位各不相同，空值表示交给模型默认。
+export const AGENT_EFFORT_OPTIONS: Record<Exclude<ChatAgentId, "codex">, ReadonlyArray<{ value: string; label: string }>> = {
+  claude: [
+    { value: "", label: "默认" }, { value: "low", label: "低" }, { value: "medium", label: "中" }, { value: "high", label: "高" },
+    { value: "xhigh", label: "极高" }, { value: "max", label: "最大" }, { value: "ultracode", label: "Ultracode" },
+  ],
+  workbuddy: [
+    { value: "", label: "默认" }, { value: "minimal", label: "最低" }, { value: "low", label: "低" }, { value: "medium", label: "中" },
+    { value: "high", label: "高" }, { value: "xhigh", label: "极高" }, { value: "max", label: "最大" },
+  ],
+};
+
+export function agentEffortOptions(agent: ChatAgentId): ReadonlyArray<{ value: string; label: string }> {
+  return agent === "codex" ? CODEX_REASONING_OPTIONS : AGENT_EFFORT_OPTIONS[agent];
+}
+
+export function configuredAgentEffort(settings: AgentSettings, agent: ChatAgentId): string {
+  const value = agent === "claude" ? settings.claudeEffort : agent === "workbuddy" ? settings.workbuddyEffort : settings.codexReasoningEffort;
+  return agentEffortOptions(agent).some(option => option.value === value) ? value ?? "" : "";
+}
+
+export function setConfiguredAgentEffort(settings: AgentSettings, agent: ChatAgentId, value: string): void {
+  if (!agentEffortOptions(agent).some(option => option.value === value)) return;
+  if (agent === "claude") settings.claudeEffort = value as AgentSettings["claudeEffort"];
+  else if (agent === "workbuddy") settings.workbuddyEffort = value as AgentSettings["workbuddyEffort"];
+  else settings.codexReasoningEffort = value as AgentSettings["codexReasoningEffort"];
+}
+
+export function agentEffortLabel(agent: ChatAgentId, value: string): string {
+  return agentEffortOptions(agent).find(option => option.value === value)?.label ?? "默认";
 }
 
 const CLAUDE_NO_TOOL_FLAGS = ["--tools", "--strict-mcp-config", "--no-session-persistence", "--setting-sources"] as const;
@@ -101,6 +134,7 @@ export function buildExternalAgentArgs(
     "--disallowedTools", "Bash", "Edit", "Write", "WebFetch", "WebSearch",
   ];
   if (request.model?.trim() && request.model !== "default") args.push("--model", request.model.trim());
+  if (request.effort?.trim()) args.push("--effort", request.effort.trim());
   if (request.sessionId?.trim()) args.push("--resume", request.sessionId.trim());
   args.push("--permission-mode", "default");
   args.push(request.prompt);
@@ -109,7 +143,7 @@ export function buildExternalAgentArgs(
 
 export function buildExternalAgentNoToolArgs(
   agent: Exclude<ChatAgentId, "codex">,
-  request: Pick<ExternalAgentArgsRequest, "prompt" | "model">,
+  request: Pick<ExternalAgentArgsRequest, "prompt" | "model" | "effort">,
   claudeCapabilities?: ClaudeNoToolCapabilities,
 ): string[] {
   if (agent === "claude" && !claudeCapabilities?.supported) {
@@ -125,6 +159,7 @@ export function buildExternalAgentNoToolArgs(
     "--setting-sources", "",
   ];
   if (request.model?.trim() && request.model !== "default") args.push("--model", request.model.trim());
+  if (request.effort?.trim()) args.push("--effort", request.effort.trim());
   args.push("--permission-mode", "default", request.prompt);
   return args;
 }
@@ -228,6 +263,31 @@ export function parseWorkBuddyStreamJson(stdout: string): ExternalAgentResult {
   }
   if (!events.length) throw new Error("WorkBuddy 返回了无法识别的流式事件。");
   return parseExternalAgentJson(JSON.stringify(events));
+}
+
+// Claude 桌面版自带一份 Claude Code：~/Library/Application Support/Claude/claude-code/<版本>/<hash>/claude.app/Contents/MacOS/claude。
+// 版本目录会随桌面版更新变化，所以每次现找，新版本优先。
+export async function claudeDesktopCandidates(root = join(homedir(), "Library", "Application Support", "Claude", "claude-code")): Promise<string[]> {
+  const versions = await readdir(root).catch(() => [] as string[]);
+  const newestFirst = versions.filter(name => /^\d+(\.\d+)*$/.test(name))
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  const paths: string[] = [];
+  for (const version of newestFirst) {
+    for (const build of await readdir(join(root, version)).catch(() => [] as string[])) paths.push(join(root, version, build, "claude.app", "Contents", "MacOS", "claude"));
+  }
+  return paths;
+}
+
+// npm 装 Claude Code 时如果没下到原生二进制，~/.local/bin/claude 只剩一段报错脚本；它可执行但永远失败，要跳过。
+export async function isBrokenClaudeStub(path: string): Promise<boolean> {
+  const handle = await open(path, "r").catch(() => null);
+  if (!handle) return false;
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(200), 0, 200, 0);
+    return buffer.subarray(0, bytesRead).toString("utf8").includes("claude native binary not installed");
+  } finally {
+    await handle.close();
+  }
 }
 
 const EXTERNAL_CANDIDATES: Record<Exclude<ChatAgentId, "codex">, string[]> = {
@@ -387,7 +447,7 @@ export class ChatAgentRuntime {
     const binary = await this.resolveExternalPath(request.agent);
     const result = await this.runProcess(
       binary,
-      buildExternalAgentArgs(request.agent, request),
+      buildExternalAgentArgs(request.agent, { ...request, effort: configuredAgentEffort(this.settings(), request.agent) }),
       request.cwd,
       request.signal,
     );
@@ -402,7 +462,7 @@ export class ChatAgentRuntime {
     const binary = await this.resolveExternalPath(request.agent);
     const result = await this.runProcess(
       binary,
-      buildExternalAgentArgs(request.agent, request),
+      buildExternalAgentArgs(request.agent, { ...request, effort: configuredAgentEffort(this.settings(), request.agent) }),
       request.cwd,
       request.signal,
     );
@@ -416,7 +476,7 @@ export class ChatAgentRuntime {
     const claudeCapabilities = request.agent === "claude"
       ? parseClaudeNoToolCapabilities(await this.runProcess(binary, ["--help"], request.cwd, request.signal))
       : undefined;
-    const result = await this.runProcess(binary, buildExternalAgentNoToolArgs(request.agent, request, claudeCapabilities), request.cwd, request.signal);
+    const result = await this.runProcess(binary, buildExternalAgentNoToolArgs(request.agent, { ...request, effort: configuredAgentEffort(this.settings(), request.agent) }, claudeCapabilities), request.cwd, request.signal);
     if (result.code !== 0) throw new Error(result.stderr.trim() || `${AGENT_LABELS[request.agent]} 执行失败。`);
     return request.agent === "workbuddy" ? parseWorkBuddyStreamJson(result.stdout) : parseExternalAgentJson(result.stdout);
   }
@@ -521,10 +581,11 @@ export class ChatAgentRuntime {
         throw new Error(`${AGENT_LABELS[agent]} CLI 路径不可执行：${configured}`);
       }
     }
-    const candidates = EXTERNAL_CANDIDATES[agent];
+    const candidates = agent === "claude" ? [...EXTERNAL_CANDIDATES.claude, ...await claudeDesktopCandidates()] : EXTERNAL_CANDIDATES[agent];
     for (const candidate of candidates) {
       try {
         await access(candidate, constants.X_OK);
+        if (agent === "claude" && await isBrokenClaudeStub(candidate)) continue;
         return candidate;
       } catch {
         // Continue to the next verified executable location.
@@ -536,6 +597,7 @@ export class ChatAgentRuntime {
         const candidate = join(directory, command);
         try {
           await access(candidate, constants.X_OK);
+          if (agent === "claude" && await isBrokenClaudeStub(candidate)) continue;
           return candidate;
         } catch {
           // Continue through PATH without invoking a shell.

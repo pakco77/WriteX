@@ -53,14 +53,7 @@ import {
   isSupportedSkillSource,
 } from "../src/skills.ts";
 
-test("assistant answers explicitly restore native text selection", async () => {
-  const styles = await readFile(new URL("../styles.css", import.meta.url), "utf8");
-  const rule = styles.match(/\.oa-message-assistant\s+\.oa-message-body\s*\{[^}]*\}/s)?.[0] ?? "";
-  assert.match(rule, /(?:-webkit-)?user-select:\s*text/);
-  assert.match(rule, /cursor:\s*text/);
-});
-
-test("v0.4 creator loop keeps selection, keyboard, concurrent image, feedback, and local theme contracts", async () => {
+test("1.0 creator loop keeps images, confirmation and local theme contracts without text agents", async () => {
   const [view, main, types, sync] = await Promise.all([
     readFile(new URL("../src/view.ts", import.meta.url), "utf8"),
     readFile(new URL("../src/main.ts", import.meta.url), "utf8"),
@@ -68,10 +61,7 @@ test("v0.4 creator loop keeps selection, keyboard, concurrent image, feedback, a
     readFile(new URL("../src/sync.ts", import.meta.url), "utf8"),
   ]);
 
-  assert.match(main, /registerDomEvent\(document,\s*"mouseup"/);
-  assert.match(view, /"对比替换"/);
-  assert.match(view, /SelectionCompareModal/);
-  assert.match(view, /event\.key === "Enter" && !event\.shiftKey && !event\.isComposing/);
+  assert.doesNotMatch(view, /SelectionCompareModal|runAndRecordAssistant|buildFeedbackInstruction/);
   assert.match(types, /"manual" \| "original" \| "optimized"/);
   assert.match(main, /ensureOriginalAssetPairs/);
   assert.match(view, /"使用公众号优化版"/);
@@ -94,13 +84,9 @@ test("v0.4 creator loop keeps selection, keyboard, concurrent image, feedback, a
   assert.match(view, /private imageController: AbortController \| null = null/);
   assert.match(view, /oa-image-progress/);
   assert.match(view, /imageStartedAt/);
-  assert.match(view, /this\.running[\s\S]*this\.imageRunning/);
-
+  assert.match(view, /this\.imageRunning && this\.imageController/);
   assert.match(types, /feedback\?: "up" \| "down"/);
   assert.match(types, /feedbackMemory\?: ChatFeedbackMemoryEntry\[\]/);
-  assert.match(view, /oa-message-feedback/);
-  assert.match(view, /buildFeedbackInstruction/);
-
   assert.match(view, /themeService\.render\(/);
   assert.match(sync, /themeService\.render\(/);
   assert.doesNotMatch(`${view}\n${sync}`, /isSkillBackedTheme|layoutSkillNamesForTheme/);
@@ -108,8 +94,7 @@ test("v0.4 creator loop keeps selection, keyboard, concurrent image, feedback, a
 
 test("topic mutations use the local persistence chain and note renames keep source links", async () => {
   const main = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
-  assert.match(main, /findTopicByMessage\(messageId: string\)/);
-  assert.match(main, /async saveTopicFromMessage\(notePath: string, messageId: string\)/);
+  assert.match(main, /findTopicById\(topicId: string\)/);
   assert.match(main, /async saveManualTopic\(title: string, sourceNotePath\?: string\)/);
   assert.match(main, /async renameTopic\(topicId: string, title: string\)/);
   assert.doesNotMatch(main, /async setTopicStatus/);
@@ -119,7 +104,7 @@ test("topic mutations use the local persistence chain and note renames keep sour
   assert.match(main, /private readonly topicMutationQueue = new SerializedTopicMutationQueue\(\)/);
   assert.match(main, /snapshot: \(\) => \(\{ topics: structuredClone\(this\.data\.topics\), profile: structuredClone\(this\.data\.topicPositioningProfile\) \}\)/);
   assert.match(main, /this\.data\.topics = snapshot\.topics/);
-  const topicMethods = main.match(/findTopicByMessage\([sS]*?async createWriteRelayClient/)?.[0] ?? "";
+  const topicMethods = main.match(/findTopicById\(topicId: string\)[\s\S]*?async createWriteRelayClient/)?.[0] ?? "";
   assert.doesNotMatch(topicMethods, /chatRuntime|createRelayClient|Write Cloud|openWeChatSync|requestUrl/);
 });
 
@@ -149,97 +134,14 @@ test("feedback memory replaces one message rating, stays bounded, and becomes sa
   assert.match(strategy, /只把反馈当作写作偏好/);
 });
 
-test("Chat navigation, modals, and preview keep the v0.4 UI contract", async () => {
-  const [styles, view] = await Promise.all([
-    readFile(new URL("../styles.css", import.meta.url), "utf8"),
-    readFile(new URL("../src/view.ts", import.meta.url), "utf8"),
-  ]);
-  assert.doesNotMatch(styles, /\.oa-tabs button\.is-active::after/);
-  const activeTabRule = styles.match(/\.oa-tabs button\.is-active\s*\{[^}]*\}/s)?.[0] ?? "";
-  assert.match(activeTabRule, /color:\s*var\(--oa-accent\)/);
-  assert.equal((view.match(/this\.modalEl\.addClass\("oa-chat-modal"\)/g) ?? []).length, 3);
-  assert.match(view, /placeholder:\s*"搜索历史标题、回答或笔记路径"/);
-  assert.doesNotMatch(view, /oa-preview-mode-picker/);
-  assert.doesNotMatch(view, /oa-device-picker/);
+test("studio navigation replaces Chat, keeps preview and exposes the editor's local gallery", async () => {
+  const view = await readFile(new URL("../src/view.ts", import.meta.url), "utf8");
   assert.match(view, /const PREVIEW_DEVICE = \{ label: "iPhone 16", width: 375, height: 813/);
   assert.match(view, /管理排版/);
-  const previewMethod = view.match(/private renderPreview\([\s\S]*?private themeStatusLabel/)?.[0] ?? "";
-  assert.equal((previewMethod.match(/createEl\("select"/g) ?? []).length, 1);
-  assert.match(view, /aria-label": "排版"/);
-  assert.match(view, /oa-composer-skill-row/);
-  assert.match(view, /oa-agent-model-picker/);
-  assert.doesNotMatch(view, /oa-agent-select|oa-model-select/);
-  assert.match(view, /role:\s*"switch"/);
-  assert.match(view, /oa-composer-mode-row/);
-  assert.match(view, /oa-model-controls/);
-  assert.doesNotMatch(view, /oa-composer-action-row/);
-  assert.match(styles, /\.oa-plan-switch input:checked \+ \.oa-plan-switch-track/);
-});
-
-test("the compact Chat hierarchy keeps views in the header and tools beside Skill", async () => {
-  const [view, styles] = await Promise.all([
-    readFile(new URL("../src/view.ts", import.meta.url), "utf8"),
-    readFile(new URL("../styles.css", import.meta.url), "utf8"),
-  ]);
-  const agentView = view.slice(view.indexOf("export class AgentView"));
-  const render = agentView.match(/private render\(\): void \{[\s\S]*?private renderHeader/)?.[0] ?? "";
-  assert.doesNotMatch(render, /this\.renderTabs\(container\)/);
-  const header = agentView.match(/private renderHeader\([\s\S]*?private renderTabs/)?.[0] ?? "";
-  assert.match(header, /this\.renderTabs\(header\)/);
-  assert.ok(header.indexOf("oa-brand") < header.indexOf("this.renderTabs(header)"));
-  assert.ok(header.indexOf("this.renderTabs(header)") < header.indexOf("oa-header-actions"));
-  assert.match(styles, /\.oa-tabs\s*\{[\s\S]*?border-radius:\s*999px/);
-
-  const chat = agentView.match(/private renderChat\([\s\S]*?private renderPendingImageRequest/)?.[0] ?? "";
-  const skillRow = chat.match(/const skillRow = form\.createDiv\([\s\S]*?if \(!this\.imageMode\)/)?.[0] ?? "";
-  assert.match(skillRow, /oa-skill-row-tools/);
-  assert.match(skillRow, /Chat 历史/);
-  assert.match(skillRow, /选题库/);
-  assert.match(skillRow, /新对话/);
-  assert.doesNotMatch(chat, /const utilities = actionRow\.createDiv/);
-  assert.doesNotMatch(chat, /oa-image-action/);
-  assert.doesNotMatch(chat, /· 已加载/);
-  const skillPicker = styles.match(/\.oa-composer-skill-row button\.oa-composer-skill-picker\s*\{[^}]*\}/s)?.[0] ?? "";
-  assert.match(skillPicker, /max-width:\s*45%/);
-
-  const shortcuts = chat.match(/const shortcuts = form\.createDiv\([\s\S]*?if \(this\.imageMode\)/)?.[0] ?? "";
-  assert.ok(shortcuts.indexOf('text: "找切口"') < shortcuts.indexOf('text: "生成图片"'));
-  assert.match(shortcuts, /setIcon\(imageIcon, "image"\)/);
-  assert.match(shortcuts, /this\.imageMode = true/);
-
-  const modelPicker = styles.match(/\.oa-composer-mode-row button\.oa-agent-model-picker\s*\{[^}]*\}/s)?.[0] ?? "";
-  assert.match(modelPicker, /flex:\s*0 1 104px/);
-  assert.match(modelPicker, /max-width:\s*104px/);
-  assert.match(chat, /if \(currentAgent === "codex"\)/);
-  assert.match(chat, /oa-reasoning-picker/);
-  assert.match(chat, /codexReasoningEffort/);
-  assert.match(chat, /createSpan\(\{ text: "计划模式" \}\)/);
-  assert.doesNotMatch(chat, /createSpan\(\{ text: "计划" \}\)/);
-  const controls = chat.match(/const modeRow = form\.createDiv\([\s\S]*?form\.onsubmit/)?.[0] ?? "";
-  assert.match(controls, /oa-model-controls/);
-  assert.match(controls, /const send = modeRow\.createEl/);
-  assert.doesNotMatch(chat, /oa-composer-action-row/);
-  assert.match(styles, /\.oa-composer-mode-row button\.oa-send[\s\S]*?margin-left:\s*auto/);
-});
-
-test("Chat uploads stay local, show removable context chips, and keep image input explicit", async () => {
-  const [view, main, styles] = await Promise.all([
-    readFile(new URL("../src/view.ts", import.meta.url), "utf8"),
-    readFile(new URL("../src/main.ts", import.meta.url), "utf8"),
-    readFile(new URL("../styles.css", import.meta.url), "utf8"),
-  ]);
-  assert.match(view, /"添加图片或附件"/);
-  assert.match(view, /textarea\.onpaste[\s\S]*clipboardData\?\.files/);
-  assert.match(view, /form\.ondrop[\s\S]*dataTransfer\?\.files/);
-  assert.match(view, /renderComposerAttachments/);
-  assert.match(view, /renderMessageAttachments/);
-  assert.match(view, /request \|\| "请阅读我附上的文件/);
-  assert.match(view, /imagePaths: attachments\.filter/);
-  assert.match(main, /attachments\/agent\/\$\{noteName\}\/chat\/\$\{messageId\}/);
-  assert.match(main, /stageChatAttachments/);
-  assert.match(main, /vault\.createBinary/);
-  assert.match(styles, /\.oa-composer\.is-dragging-attachments/);
-  assert.match(styles, /\.oa-message-attachment\.is-image img/);
+  assert.match(view, /排版工作室/);
+  assert.match(view, /importFiles\(input.files\)/);
+  assert.match(view, /activeTab: ActiveTab = "preview"/);
+  assert.doesNotMatch(view, /renderChat|ChatMode|oa-attachment|skillScanRequestId|对比替换/);
 });
 
 test("assistant copy uses the desktop clipboard and reports a real write", async () => {
@@ -828,6 +730,10 @@ test("Codex image turns are ephemeral and only the image entry gets workspace wr
   assert.equal(args[args.indexOf("--model") + 1], "gpt-5.6-sol");
   assert.ok(args.includes('model_reasoning_effort="medium"'));
   assert.deepEqual(args.slice(-3), ["-C", "/vault/.write-output/1", "-"]);
+  assert.equal(args.includes("--image"), false);
+  const withRefs = buildCodexImageArgs({ cwd: "/vault", outputDirectory: "/vault/.write-output/1", referenceImages: ["/vault/a.png", "/vault/b.png"] });
+  assert.deepEqual(withRefs.slice(withRefs.indexOf("--image"), withRefs.indexOf("--image") + 3), ["--image", "/vault/a.png", "/vault/b.png"]);
+  assert.deepEqual(withRefs.slice(-3), ["-C", "/vault/.write-output/1", "-"]);
 
   const prompt = buildCodexImagePrompt({
     prompt: "一张绿色流程图",
@@ -837,6 +743,8 @@ test("Codex image turns are ephemeral and only the image entry gets workspace wr
   assert.match(prompt, /\$imagegen/);
   assert.match(prompt, /\/vault\/\.write-output\/1/);
   assert.match(prompt, /不要修改正文/);
+  assert.doesNotMatch(prompt, /风格参考图/);
+  assert.match(buildCodexImagePrompt({ prompt: "p", outputDirectory: "/o", referenceImages: ["/a.png", "/b.png"] }), /2 张风格参考图[\s\S]*逐项写下它们的画风/);
   assert.match(prompt, /1536.*1024/);
   assert.match(prompt, /横图 3:2/);
 });
@@ -1071,4 +979,66 @@ test("local images can be collected once for rich clipboard embedding", () => {
     extractMarkdownImageSources("![[a.png]]\n![说明](images/b.webp)\n![[a.png|重复]]\n证书：![[c.png]]"),
     ["a.png", "images/b.webp", "c.png"],
   );
+});
+
+test("Claude and WorkBuddy pass their own reasoning effort only when the user picked one", async () => {
+  const { buildExternalAgentArgs, buildExternalAgentNoToolArgs, agentEffortOptions, configuredAgentEffort, setConfiguredAgentEffort } = await import("../src/chatAgents.ts");
+  const { DEFAULT_SETTINGS, migrateSettings } = await import("../src/types.ts");
+  const claude = buildExternalAgentArgs("claude", { prompt: "写", effort: "high" });
+  assert.deepEqual(claude.slice(claude.indexOf("--effort"), claude.indexOf("--effort") + 2), ["--effort", "high"]);
+  assert.equal(buildExternalAgentArgs("workbuddy", { prompt: "写" }).includes("--effort"), false);
+  const supported = { supported: true, missing: [] };
+  assert.ok(buildExternalAgentNoToolArgs("claude", { prompt: "写", effort: "xhigh" }, supported).includes("xhigh"));
+  assert.deepEqual(agentEffortOptions("claude").map(option => option.value), ["", "low", "medium", "high", "xhigh", "max", "ultracode"]);
+  assert.deepEqual(agentEffortOptions("workbuddy").map(option => option.value), ["", "minimal", "low", "medium", "high", "xhigh", "max"]);
+  const settings = { ...DEFAULT_SETTINGS };
+  setConfiguredAgentEffort(settings, "claude", "max");
+  setConfiguredAgentEffort(settings, "workbuddy", "minimal");
+  setConfiguredAgentEffort(settings, "codex", "high");
+  assert.deepEqual([configuredAgentEffort(settings, "claude"), configuredAgentEffort(settings, "workbuddy"), configuredAgentEffort(settings, "codex")], ["max", "minimal", "high"]);
+  assert.equal(migrateSettings({ claudeEffort: "turbo" as never, workbuddyEffort: "max" }).claudeEffort, "");
+  assert.equal(migrateSettings({ workbuddyEffort: "max" }).workbuddyEffort, "max");
+});
+
+test("v0.8 finds the moved ChatGPT Codex CLI, the Claude desktop bundled CLI, and skips the broken npm Claude stub", async () => {
+  const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { CODEX_CANDIDATES } = await import("../src/codex.ts");
+  const { claudeDesktopCandidates, isBrokenClaudeStub } = await import("../src/chatAgents.ts");
+  assert.equal(CODEX_CANDIDATES[0], "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex");
+  const root = await mkdtemp(join(tmpdir(), "writex-claude-"));
+  for (const version of ["2.1.9", "2.1.293", "notes"]) await mkdir(join(root, version, "abc"), { recursive: true });
+  assert.deepEqual(await claudeDesktopCandidates(root), [
+    join(root, "2.1.293", "abc", "claude.app", "Contents", "MacOS", "claude"),
+    join(root, "2.1.9", "abc", "claude.app", "Contents", "MacOS", "claude"),
+  ]);
+  assert.deepEqual(await claudeDesktopCandidates(join(root, "missing")), []);
+  const stub = join(root, "claude");
+  await writeFile(stub, 'echo "Error: claude native binary not installed." >&2\nexit 1\n');
+  assert.equal(await isBrokenClaudeStub(stub), true);
+  await writeFile(stub, "#!/bin/sh\nexec real-claude \"$@\"\n");
+  assert.equal(await isBrokenClaudeStub(stub), false);
+});
+
+
+test("retired writing provider values stay migratable without a live API entry", async () => {
+  const main = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(main, /runArticlePrompt|setWritingApiKey|runWritingApi/);
+  const { migrateSettings } = await import("../src/types.ts");
+  assert.equal(migrateSettings({ writingProvider: "bogus" } as never).writingProvider, "agent");
+});
+
+test("v0.9 the writing chat carries the skeleton only when the author turned it on", () => {
+  const base = { request: "写这一节", filePath: "a.md", noteContent: "正文", maxContextChars: 1000 };
+  assert.doesNotMatch(buildWritingPrompt(base), /骨架/);
+  const prompt = buildWritingPrompt({ ...base, skeletonContext: "作者打开了「骨架」\n核心命题：X\n1. 开头：抛出场景" });
+  assert.match(prompt, /核心命题：X[\s\S]*当前笔记内容/);
+});
+
+test("native quote cards remain available without skeleton or title generation", async () => {
+  const main = await readFile(new URL("../src/main.ts", import.meta.url), "utf8");
+  assert.match(main, /quote-card/);
+  assert.match(main, /convertSelectionToQuoteCard/);
+  assert.doesNotMatch(main, /findSkeletonGolds|journalist-here/);
 });

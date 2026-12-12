@@ -113,3 +113,26 @@ test("article-level gzh headers consume an explicit digest or the first paragrap
   assert.match(inferred, /WRITEX_SUMMARY 作为摘要的第一段/);
   assert.equal((inferred.match(/作为摘要的第一段/g) ?? []).length, 1);
 });
+
+test("underline markup and a closing chapter are theme choices, not global rewrites", () => {
+  const base = BUILTIN_THEMES.default;
+  const theme: WriteXThemePackage = {
+    ...base,
+    components: { ...base.components,
+      underlineWord: { template: '<span style="border-bottom:2px solid #888">{{content}}</span>' },
+      chapter: { template: "<h2>{{index}} {{children}}</h2>" },
+      closing: { template: "<h2>/// {{children}}</h2>" },
+    },
+    mapping: { ...base.mapping, underline: "underlineWord", heading2: "chapter", heading2Closing: "closing" },
+  };
+  const markdown = "## 方法\n\n> ## 引用中的标题\n\n<u>A & B</u> 与 `<u>字段</u>`。<u title='x'>原文</u>\n\n## 检查\n\n## 写在最后";
+  const html = renderTheme(markdown, theme).html;
+  assert.match(html, /<span style="border-bottom:2px solid #888">A &amp; B<\/span>/);
+  assert.match(html, /&lt;u&gt;字段&lt;\/u&gt;/);
+  assert.match(html, /&lt;u title=&#039;x&#039;&gt;原文&lt;\/u&gt;/);
+  assert.match(html, /01 方法/);
+  assert.match(html, /02 检查/);
+  assert.match(html, /\/\/\/ 写在最后/);
+  assert.doesNotMatch(html, /02 引用中的标题/);
+  assert.match(renderTheme(markdown, base).html, /&lt;u&gt;A &amp; B&lt;\/u&gt;/);
+});

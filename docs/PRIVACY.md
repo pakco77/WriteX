@@ -6,30 +6,33 @@ WriteX is a desktop Obsidian plugin. The native Markdown note remains the editin
 
 WriteX may store the following in Obsidian plugin data or the Vault:
 
-- per-note Chat messages, archived conversations, selected Agent/model metadata, and the Session ID required to continue a conversation;
-- topics, local content-free feedback preferences, image provenance, theme state, and WeChat draft metadata;
-- generated or imported image files and installed theme packages;
+- retained legacy Chat records and settings for recovery; the 1.0.0 studio has no text-generation or Chat commands;
+- topics, publication counts, image provenance, per-note layouts, paragraph style keys, saved brand presets, and WeChat draft metadata;
+- exported SVG cards, PNG files, silent MP4/WebM videos, imported images and installed theme packages;
 - non-secret settings such as executable paths, selected sync route, and service URLs.
 
 Relay Keys, optional image API keys, and anonymous Write Cloud device credentials use Obsidian SecretStorage and are not written to ordinary `data.json`.
 
-## Agent data flow
+The plugin uses stored configuration flags at startup. It requests credentials for the relevant service when you use it, not for rendering a note or exporting cards or videos.
 
-An Agent is contacted only after the user sends a message or explicitly requests an Agent operation. The selected Agent receives the current note context, selected text, user prompt, and any explicitly selected local Skill content required for that turn.
+## Local rendering and optional integrations
 
-Codex, Claude, and WorkBuddy use their own local runtimes and account terms. Their CLIs may retain local sessions outside the Vault. WorkBuddy is configured as read-only by WriteX but may read permitted context in the Vault working directory; it is not a strict single-note sandbox.
+The layout studio, paragraph styles, share cards and text videos run on the device without a model. Exported files use the current Vault's attachment location and follow the Vault's own sync settings. Inserting a card adds a PNG reference to the source note. Editing a card changes the export, not the note.
+
+Optional image generation sends your request and selected inputs to the configured provider. Optional template compilation can send template source to the selected Agent. Local CLI providers have their own permissions, session storage and account terms. These integrations are separate from local rendering.
 
 ## Network requests
 
 Depending on user choices, WriteX may contact:
 
 - the selected Agent provider through its local official runtime;
+- remote image hosts for externally referenced images;
 - fixed GitHub Release URLs for explicitly installed theme packages;
 - a user-configured image API;
 - a user-owned self-hosted Relay;
 - the optional proprietary Write Cloud service.
 
-WriteX has no client-side behavior telemetry. Local thumbs-up/down feedback records anonymous structural preferences and is not uploaded with article text.
+WriteX has no client-side behavior telemetry.
 
 ## Self-hosted Relay
 
@@ -41,7 +44,7 @@ Write Cloud is an optional proprietary hosted service. Starting the trial create
 
 Before each draft sync, the plugin requests a quote without sending the title, body, or images. Only after final confirmation does it upload the confirmed article snapshot and required assets. The service stores account/installation/session identifiers, encrypted connection credentials, quote/job/credit records, cache metadata, and draft receipts needed to operate the test.
 
-Version `0.5.2` does not yet expose self-service deletion of the Write Cloud installation/session or Official Account connection/AppSecret. For that reason Write Cloud remains a controlled test and is not ready for unrestricted directory onboarding. Local use and the self-hosted Relay do not depend on joining this test.
+Write Cloud is an optional controlled test. Settings provide controls to revoke the current device and delete the connected Official Account credentials. Local use and the self-hosted Relay do not depend on joining this test.
 
 ## Publication boundary
 

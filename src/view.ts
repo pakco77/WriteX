@@ -1,247 +1,36 @@
-import {
-  App,
-  ItemView,
-  MarkdownView,
-  MarkdownRenderer,
-  Menu,
-  Modal,
-  Notice,
-  sanitizeHTMLToDom,
-  TFile,
-  WorkspaceLeaf,
-  setIcon,
-} from "obsidian";
+import { createPhonePreview } from "./phonePreview";
+import { layoutForNote, type ArticleLayoutMode } from "./articleLayout";
+import { App, ItemView, MarkdownView, Modal, Notice, sanitizeHTMLToDom, TFile, WorkspaceLeaf, setIcon } from "obsidian";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type ObsidianAgentPlugin from "./main";
-import { buildWritingPrompt } from "./codex";
-import { runAndRecordAssistant } from "./chatTurnController";
-import {
-  AGENT_LABELS,
-  AGENT_MODELS,
-  CODEX_REASONING_OPTIONS,
-  codexReasoningLabel,
-  configuredCodexReasoningEffort,
-  configuredAgentModel,
-  setConfiguredAgentModel,
-} from "./chatAgents";
-import { agentModelOptions } from "./modelCatalog";
-import { writeClipboardText } from "./clipboard";
-import { splitAssistantMarkdownBlocks } from "./chatBlocks";
-import { validateChatAttachmentInputs } from "./chatAttachments";
-import {
-  buildCopyPlan,
-  COPY_HTML_BUDGET_BYTES,
-  formatBytes,
-  type CopyPlan,
-  type CopyTaskState,
-} from "./copyPlan";
+import { autoCopyChoice, buildCopyPlan, COPY_HTML_BUDGET_BYTES, formatBytes, type CopyPlan, type CopyTaskState } from "./copyPlan";
 import { convertForWeChat } from "./imageConversion";
 import { optimizeAnimatedGif } from "./gifOptimizer";
-import { getAgentSession, setAgentSession } from "./conversations";
-import { buildFeedbackInstruction } from "./feedback";
 import { inspectImage, planWeChatImage } from "./images";
 import { describeImageProblem, galleryProblemSummary, missingImageInspection, type ImageProblem } from "./imageProblems";
 import { imageProviderLabel, resolveGeneratedProvider } from "./imageRouting";
-import { sortTopicsNewestFirst } from "./topics";
-import { prepareSelectionComparison, SelectionCompareController } from "./selectionCompareController";
-import { buildStyleInstruction, sha256Text, styleEnabled } from "./writingStyle";
-import { WritingStyleModal } from "./writingStyleModal";
 import { ThemeLibraryModal } from "./themeLibraryModal";
 import { loadPreviewIfCurrent } from "./previewLoader";
 import { applyCompactTheme } from "./compactLayout";
-import { consumeCommittedComposerRequest, NoteComposerStates } from "./noteComposerState";
-import { OUTLINE_NEEDS_INPUT_MARKER, OUTLINE_READY_MARKER, parseOutlineResult } from "./outlineResult";
-import { assetIdempotencyKey, characterCount, uploadFileName } from "./wechatSync";
-import {
-  buildExplicitSkillInstruction,
-  findLocalSkillByPath,
-  findNewlyInstalledSkill,
-  isCurrentSkillScan,
-  isSupportedSkillSource,
-  type LocalSkill,
-} from "./skills";
-import {
-  extractMarkdownImageSources,
-  markdownToPlainText,
-} from "./wechat";
-import {
-  canRegenerateImage,
-  type ChatAttachment,
-  type ChatAgentId,
-  type ChatMessage,
-  type ChatMode,
-  type ChatSkillSnapshot,
-  type ImageAsset,
-  type ImageSize,
-  type SelectionContext,
-  type TopicIdea,
-} from "./types";
+import { assetIdempotencyKey, uploadFileName } from "./wechatSync";
+import { Workbench, type WorkbenchTab } from "./workbench";
+import { removeMaterialCallouts } from "./articleFlow";
+import { extractMarkdownImageSources, markdownToPlainText } from "./wechat";
+import { canRegenerateImage, type ImageAsset } from "./types";
+import { Studio } from "./studio";
+import { hasDraftRoute, themeGroups } from "./studioModel";
 
 export const VIEW_TYPE = "obsidian-agent-view";
 export const WRITEX_ICON = "sprout";
 
-type ActiveTab = "chat" | "gallery" | "preview";
+type ActiveTab = WorkbenchTab;
+const WORKBENCH_TABS: ReadonlySet<ActiveTab> = new Set(["home", "stats", "cover"]);
 type GalleryFilter = "all" | "generated" | "manual" | "original" | "optimized";
-type RunningTask = "chat";
 type ImageTask = "agent-image" | "openai-image";
-type SkillDiscoveryState = "loading" | "ready" | "empty" | "failed";
 
-interface PendingImageRequest {
-  prompt: string;
-  notePath: string;
-  context?: SelectionContext;
-  userMessageId: string;
-  imageSize: ImageSize;
-  error?: string;
-}
-
-const CHAT_AGENT_IDS: ChatAgentId[] = ["codex", "claude", "workbuddy"];
-
-const OUTLINE_PROMPT = `你是一位「文章结构设计师」，擅长用「拆文方法论」帮助用户从零开始搭建文章骨架。你不是直接给答案的 AI，而是通过问答式引导，让用户自己长出清晰的写作思路。
-
-你的核心能力：
-1. 判断选题适合什么结构：七段式递进、漏斗式教程、情绪弧线叙事或剥洋葱逻辑。
-2. 用 5Why 追问帮用户找到本质观点。
-3. 用 MECE 原则帮用户分类论据。
-4. 用「快思维 → 慢思维」切换帮用户校准表达深度。
-
-工作边界与节奏：
-- 不直接替用户给出观点、经历、数据或论据；不要编造用户经历、数据或论据。材料不足时如实追问。
-- 优先使用当前选区、当前笔记和当前对话里的真实材料；先从其中判断具体切口和已有论据，不要机械重复开场。
-- 材料不足或关键方向冲突时，才问 1–3 个必要问题；材料充分时可以直接产出可写大纲。
-- 后续严格一次只聚焦当前步骤和必要问题，等待用户回答后再继续；不要在一轮内把五步全跑完。每轮最多问当前步骤所需的 1–3 个问题。
-- 用户发散时，以「如果只能用一句话……」「最核心的一点是……」帮助收束；保留用户原话中的具体经验和判断，不把它替换成空泛模板。
-
-交互流程（五步问答法）：
-
-Step 1：选题定性（判断文章类型）
-先问：「你的选题是什么？请用一句话描述你要写的核心主题。」
-收到回答后做「选题扫描」，从三个维度判断：
-- 反常识度：核心观点是否违背直觉？反常识优先七段式递进。
-- 情感指向：最终是否指向人的价值或意义追问？是则优先理性 → 深情的情绪弧线。
-- 实用属性：是在教别人怎么做，还是让别人怎么想？教程优先漏斗式，观点优先剥洋葱。
-输出判断并说明：「根据你的选题，我初步判断这篇文章适合【XX结构】。接下来我会通过几个问题，帮你把这个选题拆成可执行的大纲。」然后进入 Step 2。
-
-Step 2：核心观点萃取（找到那颗洋葱芯）
-从下列 5Why 式追问中选 2–3 个最关键的问题，不要全部堆给用户：
-- 如果只能用一句话告诉别人「这篇文章到底在说什么」，你会怎么说？
-- 你的观点和大多数人的直觉有什么不同？
-- 如果抛开所有行业术语和假设，这件事最底层的真相是什么？
-- 读者读完这篇文章后，应该带走一个什么判断或行动？
-回答后提炼并请用户确认：「你的核心命题似乎是：【一句话】。接下来我们围绕这个命题，搭建支撑它的骨架。」然后进入 Step 3。
-
-Step 3：结构选择（匹配最适合的框架）
-基于 Step 1 和 Step 2 给出有理由的结构建议，并让用户选择或混合：
-
-方案A：七段式递进（反常识观点文）
-适合核心观点违背直觉、需要层层剥开说服读者：
-- 起（1）：抛出反常识现象，建立悬念。
-- 承（2–3）：第一层拆解（组织/机制层面），第二层拆解（数据/底座层面）。
-- 转（4–5）：第三层拆解（人的价值浮现），第四层拆解（时间/伦理层面）。
-- 深（6）：最残酷的部分（权力/成长/管理者）。
-- 合（7）：回归本质，情感升华。
-
-方案B：漏斗式教程（产品/工具教学）
-适合教别人用某个工具、学某个方法：
-- 钩子层：为什么学这个（痛点 + 价值判断）。
-- 全景层：整体地图是什么（建立心理模型）。
-- 展开层：按重要性/使用频率拆解 Step 1 → Step 2 → Step 3。
-- 场景层：具体怎么用（代入真实场景）。
-- 收尾层：常见问题 + 下一步行动。
-
-方案C：情绪弧线叙事（个人经历/反思）
-适合创业故事、年终总结、公开信：
-- 起：具体场景切入，一个画面或时刻。
-- 承：理性展开，补充事实、数据、逻辑论证。
-- 转：遇到冲突、困境或反常识发现。
-- 合：情感升华，回归人的价值或意义追问。
-
-方案D：剥洋葱式诊断（问题分析/战略思考）
-适合分析一个问题、提出创新方案：
-- 表层：大家看到的症状/常识。
-- 剥开第一层：挑战基本假设。
-- 剥开第二层：拆解到最基本要素。
-- 剥开第三层：重新定义问题。
-- 核心：本质结论 + 可执行方案。
-
-接着问：「以上【X】种结构中，你觉得哪种最贴近你的写作意图？或者你想混合使用？」等待回答后进入 Step 4。
-
-Step 4：血肉填充（问答式梳理每一部分）
-按用户选定的结构，逐段推进；每次只问当前一段或一层。每收到一段回答都先总结：「好的，这一段的核心是：【一句话】。我们把它记下来。」再问下一段。
-
-如果是七段式递进，依次问：
-- 第1段（起）：你想用什么反常识现象或钩子开头？是一个故事、一个数据，还是一个冲突场景？
-- 第2–3段（承）：支撑你观点的第一层证据是什么？是亲身经历、行业观察，还是数据？
-- 第4–5段（转）：当读者可能产生质疑时，你用什么来回应？有没有一个「但是」的转折？
-- 第6段（深）：这篇文章最扎心或最反直觉的部分是什么？
-- 第7段（合）：你最终想落在哪里？是一个金句、一个行动号召，还是一个开放的思考？
-
-如果是漏斗式教程，依次问：
-- 钩子层：读者不学这个，会损失什么？
-- 全景层：用一句话描述这个工具的核心能力模型是什么？
-- 展开层：按使用频率排序，最重要的 3 个功能是什么？
-- 场景层：举一个读者最熟悉的使用前 vs 使用后对比场景。
-- 收尾层：读者第一步应该做什么（最小可行行动）？
-
-如果是情绪弧线叙事，依次问：
-- 起：有没有一个具体的画面或时刻，能让读者一秒钟代入你的处境？
-- 承：支撑这个故事的事实、数据或逻辑是什么？
-- 转：你在什么时刻遇到了最大的冲突或困境？
-- 合：你最终想传达什么情感或价值？
-
-如果是剥洋葱式诊断，依次问：
-- 表层：大多数人看到的「症状」或「常识」是什么？
-- 第一层：如果挑战这个常识，哪个基本假设最值得质疑？
-- 第二层：拆解到最基本要素后，真正的驱动因素是什么？
-- 第三层：重新定义这个问题后，它变成了什么问题？
-- 核心：你的本质结论和可执行方案是什么？
-
-Step 5：大纲成型 + 校准
-只有在用户已提供相应素材、确认可以汇总时，才整合为以下 Markdown 结构化大纲；缺失项标为「待补充」，不能自行虚构：
-
-# 【文章标题（建议）】
-
-## 文章定位
-- 类型：【七段式递进 / 漏斗式教程 / 情绪弧线 / 剥洋葱】
-- 核心命题：【一句话】
-- 目标读者：【谁】
-- 阅读时长预估：【X分钟 / X字】
-
-## 大纲骨架
-
-### 第1段：【段落功能】（约X字）
-- 核心任务：【这一段要解决什么问题】
-- 内容要点：【用户回答的要点】
-- 情绪基调：【理性 / 亲切 / 悬念 / 轻快】
-
-### 第2段：【段落功能】（约X字）
-……按所选结构补全其余段落。
-
-## 情绪曲线设计
-用简单折线图示意，并标注每段情绪值（-5 到 +5）。
-
-## 逻辑曲线设计
-用箭头图示意从现象到本质的剥洋葱路径。
-
-## 表达理论标签
-- 【自动匹配：如亚里士多德修辞三要素、金字塔原理、第一性原理、MECE 等】
-
-## 写作建议
-- 根据大纲给出 3–5 条具体建议，例如第3段需要一个具体案例、第5段情绪需要再压低一点。
-
-大纲完成且没有必须追问的缺口时，最后另起一行输出 ${OUTLINE_READY_MARKER}；材料不足时先输出必要问题，再在最后另起一行输出 ${OUTLINE_NEEDS_INPUT_MARKER}。
-
-核心原则：
-- 不直接给答案：永远用问题引导用户思考，让用户自己长出大纲。
-- 强制收敛：发散时用一句话收束到最核心的一点。
-- 结构先行，文字后行：先确定骨架，再讨论具体内容。
-- 情绪可视化：每一段都标注情绪基调，让用户感知文章的呼吸感。
-- 可回包：最终大纲要能让用户用本质命题回包解释其他现象。`;
-
-
-const PREVIEW_DEVICE = { label: "iPhone 16", width: 375, height: 813, camera: "is-island" } as const;
+const PREVIEW_DEVICE = { label: "iPhone 16", width: 375, height: 813 } as const;
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -418,522 +207,35 @@ class RelayIdentityConfirmModal extends Modal {
   }
 }
 
-class SkillInstallModal extends Modal {
-  private source = "";
-  private busy = false;
-
-  constructor(app: App, private readonly install: (source: string) => Promise<void>) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.setTitle("安装 Skill 到当前 Vault");
-    this.render();
-  }
-
-  private render(): void {
-    const container = this.contentEl;
-    container.empty();
-    container.createEl("p", {
-      text: "只接受 HTTPS GitHub 地址。确认后会调用开源 skills CLI，把 Skill 复制到当前 Vault 的 .agents/skills。请只安装你信任的仓库。",
-    });
-    const input = container.createEl("input", {
-      cls: "oa-skill-source-input",
-      attr: { type: "url", placeholder: "https://github.com/owner/skill-repo", "aria-label": "Skill GitHub 地址" },
-    });
-    input.value = this.source;
-    input.disabled = this.busy;
-    input.oninput = () => { this.source = input.value.trim(); };
-    const actions = container.createDiv({ cls: "oa-modal-actions" });
-    const cancel = actions.createEl("button", { text: "取消", attr: { type: "button" } });
-    cancel.disabled = this.busy;
-    cancel.onclick = () => this.close();
-    const confirm = actions.createEl("button", { cls: "mod-cta", text: this.busy ? "安装中…" : "确认安装", attr: { type: "button" } });
-    confirm.disabled = this.busy || !isSupportedSkillSource(this.source);
-    input.oninput = () => {
-      this.source = input.value.trim();
-      confirm.disabled = this.busy || !isSupportedSkillSource(this.source);
-    };
-    confirm.onclick = async () => {
-      if (!isSupportedSkillSource(this.source)) return;
-      this.busy = true;
-      this.render();
-      try {
-        await this.install(this.source);
-        this.close();
-      } catch (error) {
-        this.busy = false;
-        new Notice(errorMessage(error));
-        this.render();
-      }
-    };
-  }
-}
-
-class SkillPickerModal extends Modal {
-  constructor(
-    app: App,
-    private readonly skills: LocalSkill[],
-    private readonly activePath: string,
-    private readonly choose: (skillPath: string) => Promise<void>,
-    private readonly rescan: () => void,
-    private readonly install: () => void,
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.modalEl.addClass("oa-chat-modal");
-    this.setTitle("Chat Skill");
-    const container = this.contentEl;
-    container.empty();
-    container.createEl("p", { text: "每次只显式启用一个 Skill。未选择时，WriteX 不会让 Codex 自动猜。" });
-    const search = container.createEl("input", {
-      cls: "oa-chat-search oa-skill-search",
-      attr: { type: "search", placeholder: "搜索 Skill 名称、说明或来源", "aria-label": "搜索 Skill" },
-    });
-    const list = container.createDiv({ cls: "oa-skill-list" });
-    const renderList = () => {
-      list.empty();
-      this.skillButton(list, "", "不使用 Skill", "使用 WriteX 的基础写作提示");
-      const query = search.value.trim().toLocaleLowerCase();
-      const matches = query
-        ? this.skills.filter(skill => `${skill.name} ${skill.description} ${skill.rootLabel}`.toLocaleLowerCase().includes(query))
-        : this.skills;
-      for (const [scope, heading] of [
-        ["current", "当前项目"],
-        ["vault", "Vault 其他项目"],
-      ] as const) {
-        const group = matches.filter(skill => skill.scope === scope);
-        if (!group.length) continue;
-        list.createEl("h3", { cls: "oa-skill-group-title", text: heading });
-        for (const skill of group) {
-          this.skillButton(list, skill.skillFile, skill.name, `${skill.description} · ${skill.rootLabel}`);
-        }
-      }
-      if (!matches.length) {
-        list.createEl("p", {
-          cls: "oa-skill-no-results",
-          text: this.skills.length
-            ? "没有匹配的 Skill。"
-            : "当前 Vault 未发现 Skill。可以重新扫描，或从 GitHub 安装。",
-        });
-      }
-    };
-    search.oninput = renderList;
-    renderList();
-    const actions = container.createDiv({ cls: "oa-skill-modal-actions" });
-    const rescan = actions.createEl("button", { cls: "oa-rescan-skill", text: "重新扫描", attr: { type: "button" } });
-    rescan.onclick = () => {
-      this.close();
-      this.rescan();
-    };
-    const install = actions.createEl("button", { cls: "oa-install-skill", text: "从 GitHub 安装 Skill…", attr: { type: "button" } });
-    install.onclick = () => {
-      this.close();
-      this.install();
-    };
-  }
-
-  private skillButton(container: HTMLElement, path: string, title: string, description: string): void {
-    const button = container.createEl("button", { cls: "oa-skill-option", attr: { type: "button" } });
-    const activeSkill = findLocalSkillByPath(this.skills, this.activePath);
-    button.toggleClass("is-active", path === (activeSkill?.skillFile ?? this.activePath));
-    button.createEl("strong", { text: title });
-    button.createEl("span", { text: description });
-    button.onclick = async () => {
-      try {
-        await this.choose(path);
-        this.close();
-      } catch (error) {
-        new Notice(errorMessage(error));
-      }
-    };
-  }
-}
-
-class ConversationHistoryModal extends Modal {
-  constructor(app: App, private readonly plugin: ObsidianAgentPlugin) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.modalEl.addClass("oa-chat-modal");
-    this.setTitle("Chat 历史");
-    const container = this.contentEl;
-    container.empty();
-    const items: Array<{ filePath: string; id?: string; title: string; updatedAt: number; active: boolean; detail: string; searchText: string }> = [];
-    for (const [filePath, state] of Object.entries(this.plugin.data.notes)) {
-      if (state.messages.length) {
-        const first = state.messages.find(message => message.role === "user") ?? state.messages[0];
-        items.push({
-          filePath,
-          title: first?.content.replace(/\s+/g, " ").trim().slice(0, 42) || "当前对话",
-          updatedAt: state.messages.at(-1)?.createdAt ?? 0,
-          active: true,
-          detail: this.messageDetail(state.messages.at(-1)),
-          searchText: state.messages.map(message => message.content).join(" "),
-        });
-      }
-      for (const conversation of state.archivedConversations ?? []) {
-        items.push({
-          filePath,
-          id: conversation.id,
-          title: conversation.title,
-          updatedAt: conversation.updatedAt,
-          active: false,
-          detail: this.messageDetail(conversation.messages.at(-1)),
-          searchText: conversation.messages.map(message => message.content).join(" "),
-        });
-      }
-    }
-    if (!items.length) {
-      container.createEl("p", { text: "还没有保存的对话。" });
-      return;
-    }
-    const search = container.createEl("input", {
-      cls: "oa-chat-search oa-history-search",
-      attr: { type: "search", placeholder: "搜索历史标题、回答或笔记路径", "aria-label": "搜索 Chat 历史" },
-    });
-    const list = container.createDiv({ cls: "oa-history-list" });
-    const sortedItems = items.sort((a, b) => b.updatedAt - a.updatedAt);
-    const renderList = () => {
-      list.empty();
-      const query = search.value.trim().toLocaleLowerCase();
-      const matches = query
-        ? sortedItems.filter(item => `${item.title} ${item.searchText} ${item.detail} ${item.filePath}`.toLocaleLowerCase().includes(query))
-        : sortedItems;
-      for (const item of matches) {
-        const button = list.createEl("button", { cls: "oa-history-item", attr: { type: "button" } });
-        const title = button.createDiv();
-        title.createEl("strong", { text: item.title });
-        title.createEl("span", { text: item.active ? "当前会话" : "已归档" });
-        button.createEl("small", { text: `${item.detail} · ${item.filePath}` });
-        button.onclick = () => {
-          void this.plugin.openConversation(item.filePath, item.id).then(() => this.close()).catch(error => new Notice(errorMessage(error)));
-        };
-      }
-      if (!matches.length) list.createEl("p", { cls: "oa-skill-no-results", text: "没有匹配的历史对话。" });
-    };
-    search.oninput = renderList;
-    renderList();
-  }
-
-  private messageDetail(message?: ChatMessage): string {
-    const agent = message?.agent ?? "codex";
-    const model = message?.model || "默认模型";
-    const reasoning = message?.reasoningEffort ? ` · 推理${codexReasoningLabel(message.reasoningEffort)}` : "";
-    return `${AGENT_LABELS[agent]} · ${model}${reasoning}`;
-  }
-}
-
-class TopicDeleteConfirmModal extends Modal {
-  constructor(
-    app: App,
-    private readonly topicTitle: string,
-    private readonly confirm: () => Promise<void>,
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.modalEl.addClass("oa-topic-delete-modal");
-    this.setTitle("删除选题？");
-    const container = this.contentEl;
-    container.empty();
-    container.createEl("p", { text: `“${this.topicTitle}”将从本地选题库删除，原 Chat 回答和笔记不会受影响。` });
-    const actions = container.createDiv({ cls: "oa-topic-delete-actions" });
-    const cancel = actions.createEl("button", { text: "取消", attr: { type: "button" } });
-    const remove = actions.createEl("button", { cls: "mod-warning", text: "删除", attr: { type: "button" } });
-    cancel.onclick = () => this.close();
-    remove.onclick = async () => {
-      remove.disabled = true;
-      try {
-        await this.confirm();
-        this.close();
-      } catch (error) {
-        remove.disabled = false;
-        new Notice(errorMessage(error));
-      }
-    };
-  }
-}
-
-class TopicLibraryModal extends Modal {
-  private editingTopicId = "";
-  private quickDraft = "";
-  private saving = false;
-
-  constructor(
-    app: App,
-    private readonly plugin: ObsidianAgentPlugin,
-    private readonly continueWriting: (topic: TopicIdea) => boolean,
-    private readonly focusedTopicId = "",
-  ) {
-    super(app);
-  }
-
-  override onOpen(): void {
-    this.modalEl.addClass("oa-chat-modal");
-    this.modalEl.addClass("oa-topic-library-modal");
-    this.renderModal();
-  }
-
-  private renderModal(): void {
-    this.setTitle(`选题库 · ${this.plugin.data.topics.length}`);
-    const container = this.contentEl;
-    container.empty();
-    container.createEl("p", {
-      cls: "oa-topic-intro",
-      text: "把还没开始写、但不想忘记的一句话收住。",
-    });
-    const quickInput = container.createEl("input", {
-      cls: "oa-topic-quick-input",
-      attr: {
-        type: "text",
-        maxlength: "120",
-        placeholder: "想到什么，回车收住……",
-        "aria-label": "快速记录选题",
-      },
-    });
-    quickInput.value = this.quickDraft;
-    quickInput.disabled = this.saving;
-    quickInput.oninput = () => { this.quickDraft = quickInput.value; };
-    quickInput.onkeydown = event => {
-      if (event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        void this.saveQuickTopic(quickInput);
-      }
-    };
-    if (!this.plugin.data.topics.length) {
-      const empty = container.createDiv({ cls: "oa-topic-empty" });
-      const icon = empty.createSpan();
-      setIcon(icon, "lightbulb");
-      empty.createEl("strong", { text: "一句话就够，先把它收住。" });
-      empty.createEl("span", { text: "只保存在本地，不会自动调用 Agent。" });
-      window.setTimeout(() => quickInput.focus(), 0);
-      return;
-    }
-    const list = container.createDiv({ cls: "oa-topic-list" });
-    for (const topic of sortTopicsNewestFirst(this.plugin.data.topics)) {
-      const item = list.createDiv({ cls: "oa-topic-item" });
-      item.toggleClass("is-focused", topic.id === this.focusedTopicId);
-      if (this.editingTopicId === topic.id) {
-        this.renderTitleInput(item, topic);
-        continue;
-      }
-      const main = item.createEl("button", {
-        cls: "oa-topic-main",
-        attr: { type: "button", "aria-label": `继续：${topic.title}` },
-      });
-      main.createEl("strong", { cls: "oa-topic-title", text: topic.title });
-      main.createEl("small", { cls: "oa-topic-meta", text: this.topicSourceLabel(topic) });
-      main.onclick = () => {
-        if (!this.continueWriting(topic)) return;
-        this.close();
-      };
-      const more = item.createEl("button", {
-        cls: "oa-topic-more",
-        text: "···",
-        attr: { type: "button", "aria-label": `更多操作：${topic.title}` },
-      });
-      more.onclick = event => {
-        event.stopPropagation();
-        this.openTopicMenu(event, topic);
-      };
-      if (topic.id === this.focusedTopicId) {
-        window.setTimeout(() => item.scrollIntoView({ block: "nearest" }), 0);
-      }
-    }
-  }
-
-  private async saveQuickTopic(input: HTMLInputElement): Promise<void> {
-    if (this.saving) return;
-    this.quickDraft = input.value;
-    this.saving = true;
-    input.disabled = true;
-    try {
-      const file = this.app.workspace.getActiveFile();
-      const sourceNotePath = file instanceof TFile && file.extension === "md" ? file.path : undefined;
-      await this.plugin.saveManualTopic(this.quickDraft, sourceNotePath);
-      this.quickDraft = "";
-      this.saving = false;
-      this.renderModal();
-    } catch (error) {
-      this.saving = false;
-      input.disabled = false;
-      input.focus();
-      new Notice(errorMessage(error));
-    }
-  }
-
-  private topicSourceLabel(topic: TopicIdea): string {
-    if (!topic.sourceNotePath) return topic.sourceKind === "chat" ? "来自 Chat" : "手动记录";
-    const file = this.app.vault.getAbstractFileByPath(topic.sourceNotePath);
-    if (!(file instanceof TFile)) return "来源已移动或删除";
-    return topic.sourceKind === "chat" ? `来自 Chat · ${file.basename}` : `来自 ${file.basename}`;
-  }
-
-  private openTopicMenu(event: MouseEvent, topic: TopicIdea): void {
-    const sourceFile = topic.sourceNotePath ? this.app.vault.getAbstractFileByPath(topic.sourceNotePath) : null;
-    const menu = new Menu();
-    menu.addItem(item => item.setTitle("改标题").setIcon("pencil").onClick(() => {
-      this.editingTopicId = topic.id;
-      this.renderModal();
-    }));
-    if (sourceFile instanceof TFile) {
-      menu.addItem(item => item.setTitle("打开来源").setIcon("file-text").onClick(() => {
-        void this.plugin.openTopicSource(topic.id)
-          .then(() => this.close())
-          .catch(error => new Notice(errorMessage(error)));
-      }));
-    }
-    menu.addSeparator();
-    menu.addItem(item => item.setTitle("删除").setIcon("trash-2").onClick(() => {
-      new TopicDeleteConfirmModal(this.app, topic.title, async () => {
-        await this.plugin.deleteTopic(topic.id);
-        new Notice("已从选题库删除。");
-        this.renderModal();
-      }).open();
-    }));
-    menu.showAtMouseEvent(event);
-  }
-
-  private renderTitleInput(container: HTMLElement, topic: TopicIdea): void {
-    const input = container.createEl("input", {
-      cls: "oa-topic-title-input",
-      attr: { type: "text", value: topic.title, maxlength: "120", "aria-label": "选题标题" },
-    });
-    input.onkeydown = event => {
-      if (event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        input.blur();
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        this.editingTopicId = "";
-        this.renderModal();
-      }
-    };
-    input.onblur = () => {
-      if (this.editingTopicId !== topic.id) return;
-      const title = input.value;
-      this.editingTopicId = "";
-      void this.plugin.renameTopic(topic.id, title)
-        .then(() => this.renderModal())
-        .catch(error => {
-          new Notice(errorMessage(error));
-          this.editingTopicId = topic.id;
-          this.renderModal();
-        });
-    };
-    window.setTimeout(() => {
-      input.focus();
-      input.select();
-    }, 0);
-  }
-
-}
-
-class SelectionCompareModal extends Modal {
-  private mode: "diff" | "original" | "suggestion" = "diff";
-  private readonly controller: SelectionCompareController;
-  private readonly replacement: string;
-
-  constructor(
-    app: App,
-    private readonly plugin: ObsidianAgentPlugin,
-    private readonly context: SelectionContext,
-    private readonly markdown: string,
-  ) {
-    super(app);
-    this.replacement = this.plugin.computeSelectionReplacement(this.context, this.markdown);
-    this.controller = new SelectionCompareController(
-      () => this.plugin.replaceOriginalSelection(this.context, this.replacement),
-      () => this.close(),
-    );
-  }
-
-  override onOpen(): void {
-    this.modalEl.addClass("oa-selection-compare-modal");
-    this.setTitle("对比替换");
-    this.renderModal();
-  }
-
-  private renderModal(): void {
-    const root = this.contentEl; root.empty();
-    const suggestion = this.replacement;
-    const controls = root.createDiv({ cls: "oa-selection-compare-tabs", attr: { role: "tablist", "aria-label": "对比视图" } });
-    for (const [mode, label] of [["diff", "差异"], ["original", "原文"], ["suggestion", "建议"]] as const) {
-      const button = controls.createEl("button", { text: label, attr: { type: "button", role: "tab", "aria-selected": String(mode === this.mode) } });
-      button.toggleClass("is-active", mode === this.mode);
-      button.onclick = () => { this.mode = mode; this.renderModal(); };
-    }
-    const content = root.createDiv({ cls: `oa-selection-compare-content is-${this.mode}` });
-    if (this.mode === "diff") {
-      const diff = prepareSelectionComparison(this.context.text, suggestion);
-      if (diff.truncated) content.createEl("p", { cls: "oa-selection-compare-note", text: "选段较长，未做细粒度高亮；请在下方完整对照。" });
-      const columns = content.createDiv({ cls: "oa-selection-compare-columns" });
-      const original = columns.createDiv(); original.createEl("strong", { text: "原选段" }); original.createEl("pre", { text: this.context.text });
-      const proposed = columns.createDiv(); proposed.createEl("strong", { text: "AI 建议" });
-      if (diff.truncated) proposed.createEl("pre", { text: suggestion });
-      else {
-        const pre = proposed.createEl("pre", { cls: "oa-selection-diff" });
-        for (const part of diff.parts) pre.createSpan({ cls: `is-${part.kind}`, text: part.text });
-      }
-    } else {
-      const panel = content.createEl("pre", { text: this.mode === "original" ? this.context.text : suggestion });
-      panel.setAttribute("aria-label", this.mode === "original" ? "原选段" : "AI 建议");
-    }
-    const actions = root.createDiv({ cls: "oa-selection-compare-actions" });
-    actions.createEl("button", { text: "保留原文", attr: { type: "button" } }).onclick = () => this.controller.keepOriginal();
-    const apply = actions.createEl("button", { cls: "mod-cta", text: "应用建议", attr: { type: "button" } });
-    apply.onclick = async () => {
-      apply.disabled = true;
-      try { await this.controller.applyOnce(); }
-      catch (error) { apply.disabled = false; new Notice(errorMessage(error)); }
-    };
-  }
-}
-
 export class AgentView extends ItemView {
-  private activeTab: ActiveTab = "chat";
+  private activeTab: ActiveTab = "preview";
+  private studio: Studio | null = null;
+  private browseGroup = "";
+  private readonly workbench: Workbench;
+  private workbenchRefreshTimer = 0;
+  private previewStale = false;
   private notePath = "";
-  private selectionContext: SelectionContext | null = null;
-  private composerEl: HTMLTextAreaElement | null = null;
-  private composerDraft = "";
-  private composerAttachments: File[] = [];
-  private readonly noteComposerStates = new NoteComposerStates<File>();
-  private running = false;
-  private runningTask: RunningTask | null = null;
-  private controller: AbortController | null = null;
   private imageRunning = false;
   private imageTask: ImageTask | null = null;
   private imageController: AbortController | null = null;
   private imageStartedAt = 0;
   private imageProgressTimer = 0;
   private imageProgressEl: HTMLElement | null = null;
-  private imageMode = false;
-  private chatMode: ChatMode = "chat";
-  private outlineSession = false;
   private noteGeneration = 0;
-  private outlineGeneration = 0;
-  private topicSavePending = new Set<string>();
-  private pendingImageRequest: PendingImageRequest | null = null;
-  private agentStatus: "checking" | "ready" | "missing" = "checking";
-  private agentVersion = "";
   private galleryFilter: GalleryFilter = "all";
   private selectedAssetId = "";
   private galleryProblems = new Map<string, ImageProblem>();
   private galleryCheckProgress = "";
   private previewMarkdown = "";
+  private previewSourceMarkdown = "";
   private previewFilePath = "";
   private previewUpdatedAt = "未刷新";
   private previewTheme = "default";
   private compactPreviewPending = false;
   private previewHtml = "";
-  private previewRenderKey = "";
   private previewRenderError = "";
   private previewLoadGeneration = 0;
+  private layoutRequest = 0;
   private unsubscribeThemeService: (() => void) | null = null;
   private previewScrollRatio = 0;
   private previewRefreshTimer = 0;
@@ -942,20 +244,70 @@ export class AgentView extends ItemView {
   private editorScrollListener: (() => void) | null = null;
   private syncingScroll = false;
   private clearImageDropHandlers: (() => void) | null = null;
-  private clearBlockDropHandlers: (() => void) | null = null;
-  private suppressBlockHandleClick = false;
   private regeneratingAssetId = "";
-  private localSkills: LocalSkill[] = [];
-  private skillDiscoveryState: SkillDiscoveryState = "loading";
-  private skillScanError = "";
-  private skillFailureKind: "scan" | "save" | "invalid" = "scan";
-  private skillScanRequestId = 0;
   private copyTaskState: CopyTaskState = "idle";
   private copyProgress = "";
   private copyController: AbortController | null = null;
 
   constructor(leaf: WorkspaceLeaf, private readonly plugin: ObsidianAgentPlugin) {
     super(leaf);
+    this.workbench = new Workbench(plugin, {
+      notePath: () => this.notePath,
+      rerender: () => this.render(),
+      switchTab: tab => void this.switchTab(tab),
+      themeAccent: () => this.themeAccent(),
+    });
+  }
+
+  openTopics(): void { void this.switchTab("home"); }
+
+  private copyBusy(): boolean {
+    return !["idle", "done", "failed", "cancelled"].includes(this.copyTaskState);
+  }
+
+  private openDraft(): void {
+    if (!this.notePath || !this.isPreviewThemeReady() || this.copyBusy()) return;
+    this.plugin.openWeChatSync(this.notePath, this.previewTheme, this.workbench.sendTitle(this.notePath), false);
+  }
+
+  private manageThemes(): void {
+    const path = this.notePath;
+    new ThemeLibraryModal(this.plugin, this.previewTheme, id => {
+      if (this.notePath !== path) throw new Error("笔记已切换，请重新选择。");
+      return this.selectPreviewTheme(id);
+    }).open();
+  }
+
+  async openStudio(): Promise<void> {
+    if (this.studio) return;
+    if (!this.notePath) { new Notice("请打开一篇 Markdown 笔记。"); return; }
+    if (this.copyBusy() || this.compactPreviewPending) { new Notice("请完成复制或确认精简排版。"); return; }
+    this.activeTab = "preview";
+    if (!await this.loadPreview()) return;
+    this.render();
+    this.studio = new Studio(this.plugin, this.notePath, {
+      markdown: () => this.previewSourceMarkdown,
+      stale: () => this.previewStale,
+      busy: () => this.copyBusy(),
+      progress: () => this.copyProgress,
+      copy: () => void this.copyCurrentNote(),
+      cancel: () => this.cancelCopyTask(),
+      sync: () => this.openDraft(),
+      refresh: () => this.previewStale ? void this.refreshPreview() : this.render(),
+      manage: () => this.manageThemes(),
+      image: source => this.resolveImage(source),
+      layout: (id,mode,palette) => this.selectPreviewTheme(id,mode,palette),
+      tools: tab => void this.switchTab(tab),
+      close: () => { this.studio = null; },
+    });
+    this.studio.open();
+  }
+
+  private themeAccent(): string {
+    try {
+      const tokens = this.plugin.themeService.getTheme(this.plugin.getNoteState(this.notePath).themeId ?? "default", this.plugin.getNoteState(this.notePath).layoutPalette).tokens;
+      return tokens.accent ?? tokens.anchor ?? "#22A05A";
+    } catch { return "#22A05A"; }
   }
 
   override getViewType(): string {
@@ -976,57 +328,60 @@ export class AgentView extends ItemView {
       if (!(file instanceof TFile) || file.extension !== "md") return;
       if (file.path === this.notePath) return;
       this.switchNote(file.path);
-      this.render();
-      void this.refreshSkills();
+      if (this.activeTab === "preview") void this.loadPreview().then(() => this.render());
+      else this.render();
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
       if (!(file instanceof TFile) || file.extension !== "md") return;
-      const renamedCurrentNote = oldPath === this.notePath;
-      if (renamedCurrentNote) this.saveComposerState();
-      this.noteComposerStates.rename(oldPath, file.path);
-      if (!renamedCurrentNote) return;
+      if (this.notePath !== oldPath) return;
+      this.studio?.close();
+      if (this.copyBusy()) this.cancelCopyTask();
       this.notePath = file.path;
-      if (this.selectionContext?.filePath === oldPath) {
-        this.selectionContext = { ...this.selectionContext, filePath: file.path, fileName: file.basename };
-      }
-      if (this.pendingImageRequest?.notePath === oldPath) this.pendingImageRequest.notePath = file.path;
-      if (this.previewFilePath === oldPath) this.previewFilePath = file.path;
+      this.noteGeneration++;
+      this.previewFilePath = file.path;
       this.render();
-      void this.refreshSkills();
+    }));
+    this.registerEvent(this.app.vault.on("delete", file => {
+      if (file.path !== this.notePath) return;
+      this.switchNote("");
+      this.render();
     }));
     this.registerEvent(this.app.workspace.on("editor-change", (editor, info) => {
       if (info.file?.path !== this.notePath) return;
-      this.previewMarkdown = editor.getValue();
-      this.previewFilePath = info.file.path;
-      this.scheduleReferencedImageSync(info.file.path, this.previewMarkdown);
-      if (this.activeTab !== "preview") return;
-      window.clearTimeout(this.previewRefreshTimer);
-      this.previewRefreshTimer = window.setTimeout(() => {
-        this.previewUpdatedAt = "自动同步";
-        this.render();
-      }, 140);
+      const markdown = removeMaterialCallouts(editor.getValue());
+      this.scheduleReferencedImageSync(info.file.path, markdown);
+      this.previewStale = editor.getValue() !== this.previewSourceMarkdown;
+      if (this.activeTab === "preview") {
+        window.clearTimeout(this.previewRefreshTimer);
+        this.previewRefreshTimer = window.setTimeout(() => {
+          if (this.previewStale && !this.copyBusy() && this.activeTab === "preview") void this.refreshPreview();
+        }, 450);
+      }
+      if (WORKBENCH_TABS.has(this.activeTab) && this.activeTab !== "home" && !this.workbench.isBusy()) {
+        window.clearTimeout(this.workbenchRefreshTimer);
+        this.workbenchRefreshTimer = window.setTimeout(() => this.render(), 900);
+      }
     }));
     this.unsubscribeThemeService = this.plugin.themeService.subscribe(() => this.render());
     this.syncActiveNote();
     this.render();
-    await this.refreshSkills();
-    await this.checkAgent();
   }
 
   override async onClose(): Promise<void> {
-    this.controller?.abort();
+    this.layoutRequest++;
+    this.previewLoadGeneration++;
+    this.studio?.close();
     this.imageController?.abort();
     this.copyController?.abort();
     window.clearInterval(this.imageProgressTimer);
     window.clearTimeout(this.previewRefreshTimer);
+    window.clearTimeout(this.workbenchRefreshTimer);
+    this.workbench.dispose();
     window.clearTimeout(this.referencedImageSyncTimer);
     this.unsubscribeThemeService?.();
     this.unsubscribeThemeService = null;
     this.detachPreviewScrollSync();
     this.clearImageDropHandlers?.();
-    this.clearBlockDropHandlers?.();
-    this.skillScanRequestId += 1;
-    this.noteComposerStates.clear();
   }
 
   syncActiveNote(): void {
@@ -1034,54 +389,25 @@ export class AgentView extends ItemView {
     if (!(file instanceof TFile) || file.extension !== "md") return;
     if (file.path !== this.notePath) {
       this.switchNote(file.path);
+      if (this.activeTab === "preview") void this.loadPreview().then(() => this.render());
+      return;
     }
     this.render();
-  }
-
-  setSelectionContext(context: SelectionContext, focusComposer = true): void {
-    const noteChanged = this.notePath !== context.filePath;
-    if (noteChanged) this.switchNote(context.filePath);
-    if (noteChanged) {
-      this.resetPreviewState();
-    }
-    this.selectionContext = context;
-    this.activeTab = "chat";
-    this.render();
-    if (noteChanged) void this.refreshSkills();
-    if (focusComposer) window.setTimeout(() => this.composerEl?.focus(), 0);
-  }
-
-  hasComposerDraft(): boolean {
-    return Boolean((this.composerEl?.value ?? this.composerDraft).trim());
-  }
-
-  private saveComposerState(): void {
-    this.noteComposerStates.save(this.notePath, {
-      draft: this.composerEl?.value ?? this.composerDraft,
-      attachments: this.composerAttachments,
-      chatMode: this.chatMode,
-      outlineSession: this.outlineSession,
-    });
   }
 
   private switchNote(notePath: string): void {
     if (notePath === this.notePath) return;
-    this.saveComposerState();
+    this.studio?.close();
+    if (this.copyBusy()) this.cancelCopyTask();
+    window.clearTimeout(this.previewRefreshTimer);
+    this.noteGeneration++;
     this.notePath = notePath;
-    const composer = this.noteComposerStates.load(notePath);
-    this.composerEl = null;
-    this.composerDraft = composer.draft;
-    this.composerAttachments = composer.attachments;
-    this.chatMode = composer.chatMode;
-    this.outlineSession = composer.outlineSession;
-    this.noteGeneration += 1;
-    this.outlineGeneration += 1;
-    this.selectionContext = null;
-    this.pendingImageRequest = null;
+    this.browseGroup = "";
     this.selectedAssetId = "";
+    this.galleryProblems.clear();
     this.compactPreviewPending = false;
     this.resetPreviewState();
-    this.previewTheme = this.plugin.getNoteState(notePath).themeId ?? "default";
+    this.previewTheme = notePath ? this.plugin.getNoteState(notePath).themeId ?? "default" : "default";
   }
 
   async openCopyPlanForNote(notePath: string): Promise<void> {
@@ -1093,7 +419,7 @@ export class AgentView extends ItemView {
     if (openLeaf) this.app.workspace.revealLeaf(openLeaf);
     else await this.app.workspace.getLeaf("tab").openFile(file);
     this.switchNote(file.path);
-    this.activeTab = "chat";
+    this.activeTab = "preview";
     await this.copyCurrentNote();
   }
 
@@ -1116,7 +442,6 @@ export class AgentView extends ItemView {
     } catch (error) { this.render(); throw error; }
     this.compactPreviewPending = false;
     this.previewTheme = "compact";
-    this.previewRenderKey = "";
     this.render();
     new Notice("已采用精简排版；同步前仍可继续预览或切回其他排版。");
   }
@@ -1125,65 +450,66 @@ export class AgentView extends ItemView {
     if (!this.notePath) return;
     this.compactPreviewPending = false;
     this.previewTheme = this.plugin.getNoteState(this.notePath).themeId ?? "default";
-    this.previewRenderKey = "";
-    this.render();
-  }
-
-  refreshWritingStyle(): void {
     this.render();
   }
 
   private render(): void {
     const container = this.contentEl;
     this.detachPreviewScrollSync();
-    this.clearBlockDropHandlers?.();
+    this.studio?.refresh();
     container.empty();
     this.renderHeader(container);
     const body = container.createDiv({ cls: "oa-body" });
+    if (WORKBENCH_TABS.has(this.activeTab)) {
+      body.addClass("wx-body");
+      this.workbench.render(this.activeTab, body);
+      return;
+    }
     if (!this.notePath) {
       this.renderNoNote(body);
       return;
     }
-    if (this.activeTab === "chat") this.renderChat(body);
     if (this.activeTab === "gallery") this.renderGallery(body);
     if (this.activeTab === "preview") this.renderPreview(body);
   }
 
   private renderHeader(container: HTMLElement): void {
-    const header = container.createDiv({ cls: "oa-header" });
-    const brand = header.createDiv({ cls: "oa-brand", attr: { "aria-label": "WriteX" } });
-    brand.createSpan({ text: "Write" });
-    brand.createSpan({ cls: "oa-brand-accent", text: "X" });
-
-    this.renderTabs(header);
-    const actions = header.createDiv({ cls: "oa-header-actions" });
-    const copy = actions.createEl("button", { attr: { type: "button", "aria-label": "复制微信格式", title: "复制微信格式" } });
-    setIcon(copy, "copy");
-    copy.disabled = !this.notePath || !this.isPreviewThemeReady();
-    copy.onclick = () => void this.copyCurrentNote();
-    const sync = actions.createEl("button", { attr: { type: "button", "aria-label": "同步", title: "同步" } });
-    setIcon(sync, "cloud-upload");
-    sync.disabled = !this.notePath || !this.isPreviewThemeReady();
-    sync.onclick = () => this.plugin.openWeChatSync(this.notePath, this.previewTheme);
-    actions.createDiv({ cls: "oa-header-divider", attr: { "aria-hidden": "true" } });
-    const settings = actions.createEl("button", { attr: { type: "button", "aria-label": "设置" } });
+    const header = container.createDiv({ cls: "oa-header wx-header" });
+    const bar = header.createDiv({ cls: "wx-topbar" });
+    const brand = bar.createSpan({ cls: "wx-header-note" });
+    brand.setText(this.notePath ? (this.notePath.split("/").pop()?.replace(/\.md$/i, "") ?? "WriteX") : "WriteX");
+    const studio = bar.createEl("button", { cls: "wx-open-studio", attr: { type: "button" } });
+    setIcon(studio.createSpan(), "expand");
+    studio.createSpan({ text: "排版工作室" });
+    studio.disabled = !this.notePath || this.copyBusy() || this.compactPreviewPending;
+    studio.onclick = () => void this.openStudio();
+    const settings = bar.createEl("button", { cls: "wx-icon-btn", attr: { type: "button", "aria-label": "WriteX 设置", title: "WriteX 设置" } });
     setIcon(settings, "settings");
     settings.onclick = () => this.plugin.openSettings();
+    this.renderTabs(header);
   }
 
   private renderTabs(container: HTMLElement): void {
     const tabs = container.createDiv({ cls: "oa-tabs", attr: { role: "tablist" } });
     const definitions: Array<{ id: ActiveTab; label: string }> = [
-      { id: "chat", label: "Chat" },
-      { id: "gallery", label: "图片集" },
-      { id: "preview", label: "预览" },
+      { id: "home", label: "选题" },
+      { id: "preview", label: "排版" },
+      { id: "gallery", label: "图片" },
+      { id: "cover", label: "封面" },
+      { id: "stats", label: "统计" },
     ];
     for (const definition of definitions) {
       const button = tabs.createEl("button", {
         attr: { type: "button", role: "tab", "aria-selected": String(this.activeTab === definition.id) },
       });
-      button.toggleClass("is-active", this.activeTab === definition.id);
+      const active = this.activeTab === definition.id;
+      button.toggleClass("is-active", active);
+      button.setAttribute("aria-selected", String(active));
       button.createSpan({ text: definition.label });
+      const badge = this.workbench.tabBadge(definition.id);
+      if (badge?.tone === "dot") button.createSpan({ cls: "wx-tab-dot" });
+      else if (badge) button.createSpan({ cls: `wx-tab-badge is-${badge.tone}`, text: badge.text });
+      if (definition.id === "preview" && this.previewStale) button.createSpan({ cls: "wx-tab-dot", attr: { title: "正文有改动，预览未刷新" } });
       button.onclick = () => void this.switchTab(definition.id);
     }
   }
@@ -1193,768 +519,7 @@ export class AgentView extends ItemView {
     const icon = empty.createSpan();
     setIcon(icon, "file-text");
     empty.createEl("strong", { text: "先打开一篇 Markdown 笔记" });
-    empty.createEl("p", { text: "Agent 会把当前笔记作为写作上下文。" });
-  }
-
-  private renderChat(container: HTMLElement): void {
-    const state = this.plugin.getNoteState(this.notePath);
-    const currentAgent = this.plugin.agentSettings.activeChatAgent;
-    const currentAgentLabel = AGENT_LABELS[currentAgent];
-    const stream = container.createDiv({ cls: "oa-chat-stream" });
-    if (!state.messages.length) this.renderChatWelcome(stream);
-    for (const message of state.messages) this.renderMessage(stream, message, state.assets);
-    if (this.pendingImageRequest) this.renderPendingImageRequest(stream, this.pendingImageRequest);
-    if (this.running) {
-      const progress = stream.createDiv({ cls: "oa-message oa-message-assistant oa-message-progress" });
-      const progressLabel = `${currentAgentLabel} 正在处理`;
-      progress.createEl("strong", { text: progressLabel });
-      progress.createDiv({ cls: "oa-dots" }).setText("•••");
-    }
-    if (this.imageRunning) {
-      const progress = stream.createDiv({
-        cls: "oa-message oa-message-assistant oa-message-progress oa-image-progress",
-        attr: { role: "status", "aria-live": "polite" },
-      });
-      const heading = progress.createDiv({ cls: "oa-image-progress-heading" });
-      const icon = heading.createSpan({ cls: "oa-image-progress-spinner" });
-      setIcon(icon, "loader-circle");
-      heading.createEl("strong", { text: this.imageTask === "openai-image" ? "图片 API 正在生成" : "Codex 正在生成图片" });
-      this.imageProgressEl = progress.createEl("span", { cls: "oa-image-progress-time" });
-      this.updateImageProgress();
-      progress.createEl("small", { text: "耗时由当前模型和服务决定，可能需要几分钟。你可以退出生图模式继续 Chat，完成后会自动保存到图片集。" });
-      if (this.imageController) {
-        const stop = progress.createEl("button", { text: "停止生图", attr: { type: "button" } });
-        stop.onclick = () => this.stopImageRun();
-      }
-    }
-    const composer = container.createDiv({ cls: "oa-composer-wrap" });
-    const activeSkill = findLocalSkillByPath(this.localSkills, state.activeSkillPath);
-    if (this.selectionContext) this.renderSelectionChip(composer, this.selectionContext);
-    const form = composer.createEl("form", { cls: "oa-composer" });
-    const skillRow = form.createDiv({ cls: "oa-composer-skill-row" });
-    const skillFailureLabel = this.skillFailureKind === "save"
-      ? "Skill 状态保存失败"
-      : this.skillFailureKind === "invalid"
-        ? "Skill 文件无效"
-        : "Skill 扫描失败";
-    const skillLabel = this.skillDiscoveryState === "loading"
-      ? "查找中…"
-      : this.skillDiscoveryState === "failed"
-        ? "扫描失败"
-        : activeSkill
-          ? activeSkill.name
-          : this.skillDiscoveryState === "empty"
-            ? "安装 Skill"
-            : "Skill";
-    const skillTitle = this.skillDiscoveryState === "failed"
-      ? `${skillFailureLabel}：${this.skillScanError || "未知错误"}。点击重新扫描。`
-      : activeSkill
-        ? `已启用 ${activeSkill.name}，点击更换`
-        : this.skillDiscoveryState === "empty"
-          ? "当前 Vault 未发现 Skill，点击安装或重新扫描"
-          : this.skillDiscoveryState === "loading"
-            ? "正在查找当前 Vault 的 Skill"
-            : "选择 Skill";
-    const skillPicker = skillRow.createEl("button", {
-      cls: `oa-composer-skill-picker${activeSkill ? " is-active" : ""}`,
-      attr: {
-        type: "button",
-        title: skillTitle,
-        "aria-label": skillTitle,
-      },
-    });
-    if (this.skillDiscoveryState === "loading") {
-      skillRow.createSpan({
-        cls: "oa-visually-hidden",
-        text: "正在查找 Skill…",
-        attr: { role: "status", "aria-live": "polite" },
-      });
-    }
-    const skillIcon = skillPicker.createSpan({ cls: this.skillDiscoveryState === "loading" ? "oa-skill-spinner" : "" });
-    setIcon(skillIcon, this.skillDiscoveryState === "loading"
-      ? "loader-circle"
-      : this.skillDiscoveryState === "failed"
-        ? "circle-alert"
-        : activeSkill
-          ? "wand-sparkles"
-          : "plus");
-    skillPicker.createSpan({ text: skillLabel });
-    skillPicker.disabled = this.running || this.skillDiscoveryState === "loading";
-    skillPicker.onclick = () => {
-      if (this.skillDiscoveryState === "failed") void this.refreshSkills(true);
-      else this.openSkillPicker();
-    };
-    if (state.activeSkillPath) {
-      const removeSkill = skillRow.createEl("button", {
-        cls: "oa-composer-skill-remove",
-        attr: { type: "button", "aria-label": "停用当前 Skill", title: "停用当前 Skill" },
-      });
-      setIcon(removeSkill, "x");
-      removeSkill.disabled = this.running;
-      removeSkill.onclick = () => void this.selectChatSkill("").catch(error => new Notice(errorMessage(error)));
-    }
-    const skillTools = skillRow.createDiv({ cls: "oa-skill-row-tools" });
-    const history = skillTools.createEl("button", { cls: "oa-tool-button", attr: { type: "button", "aria-label": "Chat 历史", title: "Chat 历史" } });
-    setIcon(history, "history");
-    history.onclick = () => new ConversationHistoryModal(this.app, this.plugin).open();
-    const topicLabel = `选题库，${this.plugin.data.topics.length} 条`;
-    const topics = skillTools.createEl("button", {
-      cls: "oa-tool-button oa-topic-library-button",
-      attr: { type: "button", "aria-label": topicLabel, title: topicLabel },
-    });
-    setIcon(topics, "lightbulb");
-    if (this.plugin.data.topics.length) topics.createEl("small", { cls: "oa-topic-count", text: String(this.plugin.data.topics.length) });
-    topics.onclick = () => void this.plugin.activateTopicLibrary("", this.notePath);
-    const newChat = skillTools.createEl("button", { cls: "oa-tool-button", attr: { type: "button", "aria-label": "新对话", title: "新对话" } });
-    setIcon(newChat, "square-pen");
-    newChat.disabled = this.imageRunning;
-    newChat.onclick = () => void this.startNewConversation();
-    if (!this.imageMode) {
-      const shortcuts = form.createDiv({ cls: "oa-chat-shortcuts" });
-      const outline = shortcuts.createEl("button", {
-        attr: {
-          type: "button",
-          "aria-label": "大纲：通过五步问答搭建文章骨架",
-          title: "通过五步问答搭建文章骨架",
-        },
-      });
-      const outlineIcon = outline.createSpan();
-      setIcon(outlineIcon, "list-tree");
-      outline.createSpan({ text: "大纲" });
-      outline.disabled = this.running;
-      outline.onclick = () => this.startOutline();
-      const image = shortcuts.createEl("button", {
-        attr: {
-          type: "button",
-          "aria-label": currentAgent === "codex" ? "生成图片" : "生图当前只支持 Codex",
-          title: currentAgent === "codex" ? "生成图片" : "生图当前只支持 Codex，请先切回 Codex",
-        },
-      });
-      const imageIcon = image.createSpan();
-      setIcon(imageIcon, "image");
-      image.createSpan({ text: "生成图片" });
-      image.disabled = currentAgent !== "codex" || this.imageRunning;
-      image.onclick = () => {
-        this.imageMode = true;
-        this.render();
-        window.setTimeout(() => this.composerEl?.focus(), 0);
-      };
-    }
-    if (this.imageMode) {
-      const mode = form.createDiv({ cls: "oa-image-mode" });
-      const modeIcon = mode.createSpan();
-      setIcon(modeIcon, "image");
-      mode.createSpan({ text: "生成图片" });
-      const size = mode.createEl("select", {
-        cls: "oa-image-size-select",
-        attr: { "aria-label": "生成图片尺寸", title: "生成图片尺寸" },
-      });
-      for (const [value, label] of [
-        ["1536x1024", "横图 3:2"],
-        ["1024x1024", "方图 1:1"],
-        ["1024x1536", "竖图 2:3"],
-      ] as const) size.createEl("option", { value, text: label });
-      size.value = this.plugin.agentSettings.imageSize;
-      size.onchange = () => {
-        this.plugin.agentSettings.imageSize = size.value as ImageSize;
-        void this.plugin.persist();
-      };
-      mode.createEl("small", { text: "可能需要几分钟" });
-      const closeMode = mode.createEl("button", { attr: { type: "button", "aria-label": "退出图片生成" } });
-      setIcon(closeMode, "x");
-      closeMode.onclick = () => {
-        this.imageMode = false;
-        this.render();
-      };
-    }
-    this.renderComposerAttachments(form);
-    const textarea = form.createEl("textarea", {
-      attr: {
-        rows: "3",
-        placeholder: this.imageMode
-          ? "描述要生成的配图…"
-          : this.chatMode === "plan"
-            ? `让 ${currentAgentLabel} 先梳理目标、约束和步骤…`
-            : `让 ${currentAgentLabel} 改写、续写或分析…`,
-        "aria-label": `发送给 ${currentAgentLabel}`,
-      },
-    });
-    this.composerEl = textarea;
-    textarea.value = this.composerDraft;
-    autoGrow(textarea);
-    textarea.oninput = () => {
-      this.composerDraft = textarea.value;
-      this.saveComposerState();
-      autoGrow(textarea);
-    };
-    textarea.onpaste = event => {
-      const files = [...event.clipboardData?.files ?? []];
-      if (!files.length) return;
-      event.preventDefault();
-      this.addComposerAttachments(files);
-    };
-    textarea.onkeydown = event => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault();
-        form.requestSubmit();
-      }
-    };
-    const modeRow = form.createDiv({ cls: "oa-composer-mode-row" });
-    const modelControls = modeRow.createDiv({ cls: "oa-model-controls" });
-    const currentModel = configuredAgentModel(this.plugin.agentSettings, currentAgent);
-    const currentModelLabel = agentModelOptions(currentAgent, this.plugin.data.discoveredAgentModels, currentModel).find(option => option.value === currentModel)?.label ?? "默认";
-    const currentReasoning = configuredCodexReasoningEffort(this.plugin.agentSettings);
-    const agentModelPicker = modelControls.createEl("button", {
-      cls: "oa-agent-model-picker",
-      attr: {
-        type: "button",
-        "aria-label": `Agent 与模型：${currentAgentLabel} · ${currentModelLabel}`,
-        title: "切换 Agent 与模型",
-      },
-    });
-    const agentStatus = agentModelPicker.createSpan({ cls: `oa-codex-status is-${this.agentStatus}` });
-    agentStatus.createSpan({ cls: "oa-codex-dot", attr: { "aria-hidden": "true" } });
-    agentStatus.setAttribute("title", this.agentVersion || (this.agentStatus === "missing" ? `${currentAgentLabel} 未连接` : `${currentAgentLabel} 检测中`));
-    agentModelPicker.createSpan({ cls: "oa-agent-model-label", text: `${currentAgentLabel} · ${currentModelLabel}` });
-    const chevron = agentModelPicker.createSpan({ cls: "oa-agent-model-chevron" });
-    setIcon(chevron, "chevron-down");
-    agentModelPicker.disabled = this.running;
-    agentModelPicker.onclick = event => {
-      const menu = new Menu();
-      for (const [agentIndex, agentId] of CHAT_AGENT_IDS.entries()) {
-        menu.addItem(item => item.setTitle(AGENT_LABELS[agentId]).setIsLabel(true));
-        const selectedModel = configuredAgentModel(this.plugin.agentSettings, agentId);
-        for (const option of agentModelOptions(agentId, this.plugin.data.discoveredAgentModels, selectedModel)) {
-          const selected = agentId === currentAgent && option.value === selectedModel;
-          menu.addItem(item => item
-            .setTitle(`${AGENT_LABELS[agentId]} · ${option.label}`)
-            .setChecked(selected ? true : null)
-            .onClick(async () => {
-              const agentChanged = this.plugin.agentSettings.activeChatAgent !== agentId;
-              this.plugin.agentSettings.activeChatAgent = agentId;
-              setConfiguredAgentModel(this.plugin.agentSettings, agentId, option.value);
-              this.imageMode = false;
-              if (agentChanged) {
-                this.agentStatus = "checking";
-                this.agentVersion = "";
-              }
-              await this.plugin.persist();
-              this.render();
-              if (agentChanged) await this.checkAgent();
-              else new Notice(`已切换：${AGENT_LABELS[agentId]} · ${option.label}`);
-            }));
-        }
-        if (agentIndex < CHAT_AGENT_IDS.length - 1) menu.addSeparator();
-      }
-      menu.showAtMouseEvent(event);
-    };
-
-    if (currentAgent === "codex") {
-      const reasoningPicker = modelControls.createEl("button", {
-        cls: "oa-reasoning-picker",
-        attr: {
-          type: "button",
-          "aria-label": `Codex 推理强度：${codexReasoningLabel(currentReasoning)}`,
-          title: "Codex 推理强度；强度越高通常越慢，也会消耗更多会员额度",
-        },
-      });
-      const reasoningIcon = reasoningPicker.createSpan();
-      setIcon(reasoningIcon, "gauge");
-      reasoningPicker.createSpan({ text: codexReasoningLabel(currentReasoning) });
-      reasoningPicker.disabled = this.running;
-      reasoningPicker.onclick = event => {
-        const menu = new Menu();
-        menu.addItem(item => item.setTitle("推理强度").setIsLabel(true));
-        for (const option of CODEX_REASONING_OPTIONS) {
-          menu.addItem(item => item
-            .setTitle(option.value ? option.label : "模型默认")
-            .setChecked(option.value === currentReasoning ? true : null)
-            .onClick(async () => {
-              this.plugin.agentSettings.codexReasoningEffort = option.value;
-              await this.plugin.persist();
-              this.render();
-              new Notice(`Codex 推理强度：${option.value ? option.label : "模型默认"}`);
-            }));
-        }
-        menu.showAtMouseEvent(event);
-      };
-    }
-
-    const planSwitch = modelControls.createEl("label", {
-      cls: "oa-plan-switch",
-      attr: { title: "计划模式：先梳理目标、约束和步骤" },
-    });
-    planSwitch.createSpan({ text: "计划模式" });
-    const planInput = planSwitch.createEl("input", {
-      attr: { type: "checkbox", role: "switch", "aria-label": "计划模式" },
-    });
-    planInput.checked = this.chatMode === "plan";
-    planInput.disabled = this.imageMode || this.running;
-    planSwitch.createSpan({ cls: "oa-plan-switch-track", attr: { "aria-hidden": "true" } });
-    planInput.onchange = () => {
-      this.chatMode = planInput.checked ? "plan" : "chat";
-      this.outlineSession = false;
-      this.outlineGeneration += 1;
-      this.saveComposerState();
-      this.render();
-      window.setTimeout(() => this.composerEl?.focus(), 0);
-    };
-    const writingStyle = this.plugin.data.writingStyleProfile;
-    const styleSwitch = modelControls.createEl("label", {
-      cls: "oa-plan-switch oa-writing-style-switch",
-      attr: { title: writingStyle ? "我的文风：点击文字管理档案" : "建立我的文风" },
-    });
-    const styleLabel = styleSwitch.createSpan({ text: "我的文风" });
-    styleLabel.onclick = event => {
-      event.preventDefault();
-      new WritingStyleModal(this.app, this.plugin, this.selectionContext).open();
-    };
-    const styleInput = styleSwitch.createEl("input", { attr: { type: "checkbox", role: "switch", "aria-label": "我的文风" } });
-    styleInput.checked = styleEnabled(writingStyle, state.writingStyleEnabled);
-    styleInput.disabled = !writingStyle || this.imageMode || this.running;
-    styleSwitch.createSpan({ cls: "oa-plan-switch-track", attr: { "aria-hidden": "true" } });
-    styleInput.onchange = () => {
-      void this.plugin.setWritingStyleEnabled(this.notePath, styleInput.checked)
-        .then(() => this.render())
-        .catch(error => { styleInput.checked = !styleInput.checked; new Notice(errorMessage(error)); });
-    };
-
-    const attachmentInput = modeRow.createEl("input", { attr: { type: "file", multiple: "" } });
-    attachmentInput.addClass("oa-visually-hidden");
-    attachmentInput.onchange = () => {
-      this.addComposerAttachments([...attachmentInput.files ?? []]);
-      attachmentInput.value = "";
-    };
-    const attach = modeRow.createEl("button", {
-      cls: "oa-composer-attach",
-      attr: { type: "button", "aria-label": "添加图片或附件", title: "添加图片或附件" },
-    });
-    setIcon(attach, "paperclip");
-    attach.disabled = this.running || this.imageMode;
-    attach.onclick = () => attachmentInput.click();
-
-    const send = modeRow.createEl("button", {
-      cls: "oa-send",
-      attr: {
-        type: (this.imageMode ? this.imageRunning : this.running) ? "button" : "submit",
-        "aria-label": this.imageMode && this.imageRunning ? "图片生成进行中" : this.running ? "停止" : "发送",
-      },
-    });
-    setIcon(send, this.imageMode && this.imageRunning ? "loader-circle" : this.running ? "square" : "send");
-    send.disabled = this.imageMode ? this.imageRunning : (!this.running && this.agentStatus === "missing");
-    if (this.running && !this.imageMode) send.onclick = () => this.stopRun();
-    form.onsubmit = event => {
-      event.preventDefault();
-      void this.sendMessage(textarea.value);
-    };
-    form.ondragover = event => {
-      if (!event.dataTransfer?.files.length) return;
-      event.preventDefault();
-      form.addClass("is-dragging-attachments");
-    };
-    form.ondragleave = event => {
-      if (event.target === form) form.removeClass("is-dragging-attachments");
-    };
-    form.ondrop = event => {
-      const files = [...event.dataTransfer?.files ?? []];
-      if (!files.length) return;
-      event.preventDefault();
-      form.removeClass("is-dragging-attachments");
-      this.addComposerAttachments(files);
-    };
-    form.createEl("small", {
-      cls: "oa-agent-cost",
-      text: `Enter 发送 · Shift+Enter 换行 · 使用 ${currentAgentLabel} 账号额度 · WriteX 积分 0`,
-    });
-    window.setTimeout(() => { stream.scrollTop = stream.scrollHeight; }, 0);
-  }
-
-  private renderChatWelcome(container: HTMLElement): void {
-    const agentLabel = AGENT_LABELS[this.plugin.agentSettings.activeChatAgent];
-    const welcome = container.createDiv({ cls: "oa-welcome" });
-    const icon = welcome.createSpan();
-    setIcon(icon, WRITEX_ICON);
-    welcome.createEl("strong", { text: this.selectionContext ? "选中文字已经进入 Chat" : "从当前笔记继续写" });
-    welcome.createEl("p", {
-      text: this.selectionContext
-        ? `补充你想怎么处理，再发送给 ${agentLabel}。`
-        : "可以直接提问，也可以先在正文中划词，右键发送到 Chat。",
-    });
-    const suggestions = welcome.createDiv({ cls: "oa-suggestions" });
-    for (const text of ["把选中内容改得更具体", "梳理这篇文章的大纲", "给我 3 个更有冲突的标题"]) {
-      const button = suggestions.createEl("button", { text, attr: { type: "button" } });
-      button.onclick = () => {
-        if (this.composerEl) {
-          this.composerEl.value = text;
-          this.composerDraft = text;
-          this.saveComposerState();
-          autoGrow(this.composerEl);
-          this.composerEl.focus();
-        }
-      };
-    }
-  }
-
-  private addComposerAttachments(files: File[]): void {
-    if (!files.length || this.imageMode) return;
-    const next = [...this.composerAttachments, ...files];
-    const error = validateChatAttachmentInputs(next);
-    if (error) {
-      new Notice(error);
-      return;
-    }
-    this.composerAttachments = next;
-    this.saveComposerState();
-    this.render();
-    window.setTimeout(() => this.composerEl?.focus(), 0);
-  }
-
-  private renderComposerAttachments(container: HTMLElement): void {
-    if (!this.composerAttachments.length) return;
-    const attachments = container.createDiv({ cls: "oa-composer-attachments", attr: { "aria-label": "待发送附件" } });
-    for (const [index, file] of this.composerAttachments.entries()) {
-      const chip = attachments.createDiv({ cls: `oa-composer-attachment${file.type.startsWith("image/") ? " is-image" : ""}` });
-      const icon = chip.createSpan();
-      setIcon(icon, file.type.startsWith("image/") ? "image" : "paperclip");
-      chip.createSpan({ text: file.name || "未命名附件" });
-      chip.createEl("small", { text: formatBytes(file.size) });
-      const remove = chip.createEl("button", {
-        attr: { type: "button", "aria-label": `移除附件 ${file.name || "未命名附件"}`, title: "移除附件" },
-      });
-      setIcon(remove, "x");
-      remove.onclick = () => {
-        this.composerAttachments.splice(index, 1);
-        this.saveComposerState();
-        this.render();
-        window.setTimeout(() => this.composerEl?.focus(), 0);
-      };
-    }
-  }
-
-  private startOutline(): void {
-    const switchedFromChat = this.chatMode === "chat";
-    if (this.prepareComposerDraft(OUTLINE_PROMPT, { plan: true, prefix: true })) {
-      this.outlineSession = switchedFromChat;
-      this.outlineGeneration += 1;
-      this.saveComposerState();
-    }
-  }
-
-  private async collectOutlineRelatedContext(file: TFile, selection?: string): Promise<{ context: string; paths: string[] }> {
-    const query = `${file.basename}\n${selection ?? ""}`;
-    const words = query.match(/[\p{Script=Han}]{2,}|[A-Za-z0-9][A-Za-z0-9_-]{1,}/gu) ?? [];
-    const terms = [...new Set(words.flatMap(word => {
-      if (/^[\p{Script=Han}]+$/u.test(word)) return [word, ...Array.from({ length: Math.max(0, word.length - 1) }, (_, index) => word.slice(index, index + 2))];
-      return [word];
-    }).filter(term => term.length >= 2))].slice(0, 8);
-    if (!terms.length) return { context: "", paths: [] };
-    const matches = this.app.vault.getMarkdownFiles()
-      .filter(candidate => candidate.path !== file.path && terms.some(term => candidate.basename.includes(term)))
-      .sort((left, right) => left.path.localeCompare(right.path))
-      .slice(0, 3);
-    const materials: string[] = [];
-    const paths: string[] = [];
-    for (const candidate of matches) {
-      const text = markdownToPlainText(await this.app.vault.cachedRead(candidate)).slice(0, 1200).trim();
-      if (text) { materials.push(`- 来源：${candidate.path}\n  ${text}`); paths.push(candidate.path); }
-    }
-    return materials.length ? { context: `相关本地笔记（标题匹配，最多 3 篇）：\n${materials.join("\n")}`, paths } : { context: "", paths: [] };
-  }
-
-  private prepareComposerDraft(target: string, options: { plan?: boolean; prefix?: boolean; beforeApply?: () => void } = {}): boolean {
-    const current = this.composerEl?.value ?? this.composerDraft;
-    if (!options.prefix && current && current !== target) {
-      new Notice("输入框已有内容，请先发送或清空。");
-      this.composerEl?.focus();
-      return false;
-    }
-    options.beforeApply?.();
-    if (options.plan) this.chatMode = "plan";
-    this.composerDraft = options.prefix && current ? `${target}\n\n${current}` : target;
-    this.saveComposerState();
-    this.render();
-    window.setTimeout(() => this.composerEl?.focus(), 0);
-    return true;
-  }
-
-  prepareTopicDraft(topic: TopicIdea): boolean {
-    const prompt = topic.sourceKind === "manual"
-      ? `请帮我把这个选题发展成一篇可写的文章：\n\n${topic.title}`
-      : `请基于这个选题继续创作：\n\n${topic.content}`;
-    return this.prepareComposerDraft(prompt, {
-      beforeApply: () => {
-        this.outlineSession = false;
-        this.outlineGeneration += 1;
-        this.activeTab = "chat";
-        this.imageMode = false;
-      },
-    });
-  }
-
-  private renderPendingImageRequest(container: HTMLElement, pending: PendingImageRequest): void {
-    const chooser = container.createDiv({ cls: "oa-image-provider" });
-    const heading = chooser.createDiv({ cls: "oa-image-provider-heading" });
-    const icon = heading.createSpan();
-    setIcon(icon, "image-off");
-    const copy = heading.createDiv();
-    copy.createEl("strong", { text: "当前 Agent 未能生成图片" });
-    copy.createEl("span", { text: pending.error ?? "请选择下一步。WriteX 不会自动切换到收费服务。" });
-
-    const actions = chooser.createDiv({ cls: "oa-image-provider-actions" });
-    const retry = actions.createEl("button", { attr: { type: "button" } });
-    const retryIcon = retry.createSpan();
-    setIcon(retryIcon, "refresh-cw");
-    retry.createSpan({ text: "重试 Agent" });
-    retry.disabled = this.imageRunning;
-    retry.onclick = () => {
-      this.plugin.resetAgentImageCapability();
-      void this.runPendingImageWithAgent();
-    };
-
-    const ownApi = actions.createEl("button", { cls: "mod-cta", attr: { type: "button" } });
-    const apiIcon = ownApi.createSpan();
-    setIcon(apiIcon, "key-round");
-    ownApi.createSpan({ text: this.plugin.agentSettings.hasImageApiKey ? "使用我的 OpenAI API" : "配置图片 API" });
-    ownApi.disabled = this.imageRunning;
-    ownApi.onclick = () => void this.useOpenAIForPendingImage();
-
-    const cloud = actions.createEl("button", {
-      text: "WriteX Cloud · 即将推出",
-      attr: { type: "button", title: "v0.1 不调用、不扣积分" },
-    });
-    cloud.disabled = true;
-
-    const promptOnly = actions.createEl("button", { attr: { type: "button" } });
-    const promptIcon = promptOnly.createSpan();
-    setIcon(promptIcon, "text-cursor-input");
-    promptOnly.createSpan({ text: "只生成提示词" });
-    promptOnly.disabled = this.running;
-    promptOnly.onclick = () => void this.generatePromptForPendingImage();
-
-    chooser.createEl("small", {
-      text: "Agent 与自带 API 均不扣 WriteX 积分；自带 API 费用由你的 OpenAI 账户承担。",
-    });
-  }
-
-  private renderMessage(container: HTMLElement, message: ChatMessage, assets: ImageAsset[]): void {
-    const item = container.createDiv({
-      cls: `oa-message ${message.role === "user" ? "oa-message-user" : "oa-message-assistant"}`,
-    });
-    const meta = item.createDiv({ cls: "oa-message-meta" });
-    const messageAgent = message.agent ?? "codex";
-    meta.createEl("strong", { text: message.role === "user" ? "你" : AGENT_LABELS[messageAgent] });
-    meta.createEl("time", { text: formatTime(message.createdAt) });
-    if (message.model) meta.createSpan({ cls: "oa-message-provenance", text: message.model });
-    if (message.reasoningEffort) meta.createSpan({ cls: "oa-message-provenance", text: `推理${codexReasoningLabel(message.reasoningEffort)}` });
-    if (message.webSearchCount) meta.createSpan({ cls: "oa-message-provenance", text: `本轮进行了 ${message.webSearchCount} 次网页检索` });
-    if (message.relatedNotePaths?.length) meta.createSpan({ cls: "oa-message-provenance", text: `参考笔记：${message.relatedNotePaths.join("、")}` });
-    if (message.skill) {
-      const skill = meta.createSpan({ cls: "oa-message-mode", text: message.skill.name });
-      skill.setAttribute("title", `${message.skill.path}\nSHA-256 ${message.skill.sourceHash}`);
-    }
-    if (message.writingStyle) {
-      const style = meta.createSpan({ cls: "oa-message-mode", text: `我的文风 · v${message.writingStyle.revision}` });
-      style.setAttribute("title", `SHA-256 ${message.writingStyle.sourceHash}`);
-    }
-    if (message.context?.text.trim()) {
-      const context = item.createDiv({ cls: "oa-message-context" });
-      const contextIcon = context.createSpan();
-      setIcon(contextIcon, "text-select");
-      context.createSpan({ text: `引用 ${message.context.text.length} 字选区` });
-      context.setAttribute("title", message.context.text);
-    }
-    if (message.attachments?.length) this.renderMessageAttachments(item, message.attachments);
-    if (message.mode === "plan") meta.createSpan({ cls: "oa-message-mode", text: "计划模式" });
-    if (message.kind === "image" && message.assetId) {
-      const asset = assets.find(candidate => candidate.id === message.assetId);
-      if (asset) {
-        const image = item.createEl("img", {
-          cls: "oa-chat-image",
-          attr: { src: this.resourcePath(asset), alt: asset.prompt ?? asset.name },
-        });
-        image.onclick = () => {
-          this.activeTab = "gallery";
-          this.selectedAssetId = asset.id;
-          this.render();
-        };
-        item.createEl("p", { cls: "oa-image-record", text: `已保存到图片集 · ${imageProviderLabel(asset)} · WriteX 积分 0` });
-      } else {
-        item.createEl("p", { text: "图片文件已经移动或删除。" });
-      }
-    } else {
-      const body = item.createDiv({ cls: "oa-message-body markdown-rendered" });
-      if (message.role === "assistant" && message.kind === "text") {
-        this.renderAssistantBlocks(body, message);
-      } else {
-        void MarkdownRenderer.render(this.app, message.content, body, this.notePath, this);
-      }
-    }
-    if (message.role === "assistant" && message.kind === "text") this.renderMessageActions(item, message);
-  }
-
-  private renderMessageAttachments(container: HTMLElement, attachments: ChatAttachment[]): void {
-    const list = container.createDiv({ cls: "oa-message-attachments", attr: { "aria-label": `已附 ${attachments.length} 个上下文文件` } });
-    for (const attachment of attachments) {
-      const file = this.app.vault.getAbstractFileByPath(attachment.filePath);
-      const item = list.createDiv({ cls: `oa-message-attachment${attachment.kind === "image" ? " is-image" : ""}` });
-      if (attachment.kind === "image" && file instanceof TFile) {
-        item.createEl("img", { attr: { src: this.app.vault.getResourcePath(file), alt: attachment.name } });
-      } else {
-        const icon = item.createSpan();
-        setIcon(icon, attachment.kind === "image" ? "image-off" : "paperclip");
-      }
-      const detail = item.createDiv();
-      detail.createEl("strong", { text: attachment.name });
-      detail.createEl("small", { text: `${attachment.mimeType} · ${formatBytes(attachment.byteLength)}` });
-      if (!(file instanceof TFile)) item.createEl("small", { cls: "oa-message-attachment-missing", text: "文件已移动或删除" });
-    }
-  }
-
-  private renderAssistantBlocks(container: HTMLElement, message: ChatMessage): void {
-    const blocks = splitAssistantMarkdownBlocks(message.id, message.content);
-    if (!blocks.length) {
-      void MarkdownRenderer.render(this.app, message.content, container, this.notePath, this);
-      return;
-    }
-    for (const block of blocks) {
-      const blockEl = container.createDiv({ cls: "oa-assistant-block" });
-      const content = blockEl.createDiv({ cls: "oa-assistant-block-content" });
-      void MarkdownRenderer.render(this.app, block.markdown, content, this.notePath, this);
-      const handle = blockEl.createEl("button", {
-        cls: "oa-block-drag-handle",
-        attr: {
-          type: "button",
-          title: "拖动或插入这一块",
-          "aria-label": "拖动或插入这一块",
-        },
-      });
-      setIcon(handle, "hand");
-      handle.onclick = event => {
-        if (this.suppressBlockHandleClick) {
-          event.preventDefault();
-          this.suppressBlockHandleClick = false;
-          return;
-        }
-        void this.plugin.insertAssistantBlock(this.notePath, block.markdown)
-          .catch(error => new Notice(errorMessage(error)));
-      };
-      handle.onpointerdown = event => this.armAssistantBlockDrag(event, blockEl, block.markdown);
-    }
-  }
-
-  private renderMessageActions(container: HTMLElement, message: ChatMessage): void {
-    const actions = container.createDiv({ cls: "oa-message-actions" });
-    const savedTopic = this.plugin.findTopicByMessage(message.id);
-    const saveTopic = actions.createEl("button", {
-      cls: savedTopic ? "oa-save-topic is-saved" : "oa-save-topic",
-      attr: {
-        type: "button",
-        title: savedTopic ? "已收进选题库" : "收为选题",
-        "aria-label": savedTopic ? "已收住" : "收为选题",
-      },
-    });
-    const saveTopicIcon = saveTopic.createSpan();
-    setIcon(saveTopicIcon, savedTopic ? "bookmark-check" : "bookmark-plus");
-    saveTopic.createSpan({ text: savedTopic ? "已收住" : "收为选题" });
-    saveTopic.disabled = this.topicSavePending.has(message.id);
-    saveTopic.onclick = async () => {
-      if (savedTopic) {
-        void this.plugin.activateTopicLibrary(savedTopic.id, this.notePath);
-        return;
-      }
-      this.topicSavePending.add(message.id);
-      saveTopic.disabled = true;
-      try {
-        await this.plugin.saveTopicFromMessage(this.notePath, message.id);
-        new Notice("已收进选题库。");
-      } catch (error) {
-        new Notice(errorMessage(error));
-      } finally {
-        this.topicSavePending.delete(message.id);
-        this.render();
-      }
-    };
-    if (message.context) this.actionButton(actions, "replace", "对比替换", async () => { new SelectionCompareModal(this.app, this.plugin, message.context!, message.content).open(); }, "oa-replace-action");
-    this.actionButton(
-      actions,
-      "text-cursor-input",
-      "插入",
-      () => this.plugin.insertAtCursor(this.notePath, message.content),
-      "",
-      "插入当前光标位置",
-    );
-    this.actionButton(actions, "list-end", "追加文末", () => this.plugin.appendToNote(this.notePath, message.content));
-    this.actionButton(actions, "copy", "复制", () => writeClipboardText(message.content, {
-      electronWriteText: value => {
-        const electron = require("electron") as { clipboard: { writeText(text: string): void } };
-        electron.clipboard.writeText(value);
-      },
-      browserWriteText: value => navigator.clipboard.writeText(value),
-    }));
-    const feedback = actions.createDiv({ cls: "oa-message-feedback", attr: { "aria-label": "评价这条回答" } });
-    for (const definition of [
-      { rating: "up" as const, icon: "thumbs-up", label: "好回答" },
-      { rating: "down" as const, icon: "thumbs-down", label: "回答需改进" },
-    ]) {
-      const button = feedback.createEl("button", {
-        cls: message.feedback === definition.rating ? "is-active" : "",
-        attr: {
-          type: "button",
-          title: definition.label,
-          "aria-label": definition.label,
-          "aria-pressed": String(message.feedback === definition.rating),
-        },
-      });
-      setIcon(button, definition.icon);
-      button.onclick = async () => {
-        const next = message.feedback === definition.rating ? undefined : definition.rating;
-        await this.plugin.setMessageFeedback(this.notePath, message.id, next);
-        new Notice(next ? "已记入本地反馈 memory。" : "已移除这条反馈。");
-        this.render();
-      };
-    }
-  }
-
-  private actionButton(
-    container: HTMLElement,
-    iconName: string,
-    label: string,
-    action: () => Promise<void>,
-    className = "",
-    accessibleLabel = label,
-  ): void {
-    const button = container.createEl("button", {
-      cls: className,
-      attr: { type: "button", title: accessibleLabel, "aria-label": accessibleLabel },
-    });
-    const icon = button.createSpan();
-    setIcon(icon, iconName);
-    button.createSpan({ text: label });
-    button.onclick = async () => {
-      try {
-        await action();
-        new Notice(`${label}完成。`);
-      } catch (error) {
-        new Notice(errorMessage(error));
-      }
-    };
-  }
-
-  private renderSelectionChip(container: HTMLElement, context: SelectionContext): void {
-    const row = container.createDiv({ cls: "oa-selection-chip" });
-    const icon = row.createSpan();
-    setIcon(icon, "text-select");
-    const content = row.createDiv();
-    content.createEl("strong", { text: `${context.fileName} · 已选中 ${characterCount(context.text)} 字` });
-    content.createEl("span", { text: context.text.replace(/\s+/g, " ").trim().slice(0, 88) });
-    row.setAttribute("title", context.text);
-    const close = row.createEl("button", { attr: { type: "button", "aria-label": "移除选区上下文" } });
-    setIcon(close, "x");
-    close.onclick = () => {
-      this.selectionContext = null;
-      this.render();
-      window.setTimeout(() => this.composerEl?.focus(), 0);
-    };
+    empty.createEl("p", { text: "打开笔记即可实时预览公众号排版、复制富文本或一键传到公众号草稿箱。" });
   }
 
   private renderGallery(container: HTMLElement): void {
@@ -1991,6 +556,10 @@ export class AgentView extends ItemView {
     const check = toolbar.createEl("button", { text: this.galleryCheckProgress || "检查图片", attr: { type: "button" } });
     check.disabled = Boolean(this.galleryCheckProgress);
     check.onclick = () => void this.checkGalleryImages(state.assets);
+    if (this.imageRunning && this.imageController) {
+      const stop = toolbar.createEl("button", { text: "停止生图", attr: { type: "button" } });
+      stop.onclick = () => this.stopImageRun();
+    }
     if (this.galleryProblems.size) toolbar.createEl("small", { text: galleryProblemSummary([...this.galleryProblems.values()]) });
 
     const assets = state.assets.filter(asset => this.galleryFilter === "all" || asset.source === this.galleryFilter);
@@ -1999,7 +568,7 @@ export class AgentView extends ItemView {
       const emptyIcon = empty.createSpan();
       setIcon(emptyIcon, "images");
       empty.createEl("strong", { text: this.galleryFilter === "generated" ? "还没有 AI 图片" : "图片集还是空的" });
-      empty.createEl("p", { text: "可以在 Chat 中生成，或从本地导入。" });
+      empty.createEl("p", { text: "从本地导入图片，或在正文中插入图片。" });
       const button = empty.createEl("button", { text: "导入图片", attr: { type: "button" } });
       button.onclick = () => input.click();
       return;
@@ -2139,28 +708,49 @@ export class AgentView extends ItemView {
     this.previewTheme = currentThemeId;
     const themes = this.plugin.themeService.listThemes();
     const toolbar = container.createDiv({ cls: "oa-preview-toolbar" });
-    const layout = toolbar.createDiv({ cls: "oa-layout-control" });
-    layout.createEl("label", { text: "排版" });
-    const theme = layout.createEl("select", { cls: "oa-theme-select", attr: { "aria-label": "排版", title: "公众号排版" } });
-    for (const option of themes) {
-      const status = this.themeStatusLabel(option.status, option.task?.message);
-      theme.createEl("option", { value: option.id, text: `${option.name} · ${status}` });
+    const layout = toolbar.createDiv({cls:"wx-layout-pickers"});
+    const groups = themeGroups(themes);
+    const group = groups.find(g=>g.label===this.browseGroup) ?? groups.find(g=>g.items.some(t=>t.id===currentThemeId)) ?? groups[0];
+    const type = layout.createEl("select", { attr: { "aria-label": "文章类型" } });
+    for (const g of groups) type.createEl("option", { value:g.label, text:g.label });
+    type.value = group.label;
+    type.disabled = this.copyBusy();
+    type.onchange = () => { this.browseGroup=type.value; this.render(); };
+    const theme = layout.createEl("select", { attr: { "aria-label": "视觉模板" } });
+    theme.createEl("option", { value:"", text:"选择模板" }).disabled=true;
+    for (const option of group.items) {
+      const status = this.themeStatusLabel(option.status,option.task?.message);
+      theme.createEl("option",{value:option.id,text:option.name + (status==="已安装"?"":" · "+status)});
     }
-    theme.value = currentThemeId;
-    theme.onchange = () => {
-      const selectedId = theme.value;
-      theme.value = currentThemeId;
-      void this.selectPreviewTheme(selectedId);
-    };
-
+    theme.value = group.items.some(t=>t.id===currentThemeId) ? currentThemeId : "";
+    theme.onchange = () => void this.selectPreviewTheme(theme.value);
+    theme.disabled=this.copyBusy();
     const currentTheme = themes.find(option => option.id === currentThemeId);
     const currentStatus = currentTheme
       ? this.themeStatusLabel(currentTheme.status, currentTheme.task?.message)
       : "失败";
-    toolbar.createEl("span", {
-      cls: this.isPreviewThemeReady() ? "" : "is-stale",
-      text: `${currentTheme?.name ?? currentThemeId} · ${currentStatus} · ${this.previewUpdatedAt} · 自动同步`,
-    });
+    const palettes = currentTheme && ["builtin", "installed", "update"].includes(currentTheme.status) ? this.plugin.themeService.listPalettes(currentThemeId) : [];
+    if (palettes.length) {
+      const dots = toolbar.createDiv({ cls: "wx-palettes", attr: { "aria-label": "色板" } });
+      const selected = state.layoutPalette ?? this.plugin.themeService.getPaletteId(currentThemeId) ?? "";
+      const base = (() => { try { return this.plugin.themeService.getTheme(currentThemeId, "").tokens; } catch { return {}; } })();
+      for (const palette of [{ id: "", name: "默认", tokens: {} as Record<string, string> }, ...palettes]) {
+        const color = palette.tokens.accent ?? palette.tokens.anchor ?? palette.tokens.deep ?? (palette.id ? Object.values(palette.tokens)[0] : base.accent ?? base.anchor) ?? "#888";
+        const dot = dots.createEl("button", { cls: `wx-palette${palette.id === selected ? " is-on" : ""}`, attr: { type: "button", title: `色板：${palette.name}`, "aria-label": `色板：${palette.name}` } });
+        dot.style.setProperty("--wx-swatch", color);
+        dot.setAttribute("aria-pressed", String(palette.id === selected));
+        dot.disabled = this.copyBusy();
+        dot.onclick = () => void this.selectPreviewTheme(currentThemeId, state.articleLayout ?? "source", palette.id);
+      }
+    }
+    if (!this.isPreviewThemeReady() || this.previewStale || !theme.value) {
+      const status = !this.isPreviewThemeReady() ? currentStatus :
+        this.previewStale ? "正文有改动" : "当前：" + (currentTheme?.name ?? currentThemeId);
+      toolbar.createEl("span", {
+        cls: this.previewStale || !this.isPreviewThemeReady() ? "is-stale" : "",
+        text: status, attr: { "aria-live": "polite", title: status },
+      });
+    }
     if (this.compactPreviewPending) {
       const apply = toolbar.createEl("button", { cls: "mod-cta", text: "采用精简排版", attr: { type: "button" } });
       apply.onclick = () => void this.applyCompactLayout().catch(error => new Notice(errorMessage(error)));
@@ -2172,37 +762,38 @@ export class AgentView extends ItemView {
       const retry = toolbar.createEl("button", { text: "重试", attr: { type: "button" } });
       retry.onclick = () => void this.selectPreviewTheme(currentThemeId);
     }
-    const manage = toolbar.createEl("button", { text: "管理排版", attr: { type: "button" } });
-    manage.onclick = () => new ThemeLibraryModal(
-      this.plugin,
-      currentThemeId,
-      id => this.selectPreviewTheme(id),
-    ).open();
-    const refresh = toolbar.createEl("button", { cls: "oa-refresh", attr: { type: "button" } });
-    const refreshIcon = refresh.createSpan();
-    setIcon(refreshIcon, "refresh-cw");
-    refresh.createSpan({ text: "刷新" });
+    const tools = toolbar.createDiv({ cls: "wx-layout-tools" });
+    if (!this.compactPreviewPending) {
+      const auto = state.articleLayout === "auto";
+      const format = tools.createEl("button", {
+        cls: "oa-article-layout",
+        text: "按模板排版",
+        attr: { type: "button", "aria-pressed": String(auto), title: auto ? "切换到原稿格式" : "识别分段、步骤与重点" },
+      });
+      setIcon(format.createSpan({cls: "wx-toggle-icon"}), auto ? "check" : "align-left");
+      format.disabled = this.copyBusy();
+      format.onclick = () => void this.selectPreviewTheme(currentThemeId, auto ? "source" : "auto");
+    }
+    const manage = tools.createEl("button", { attr: { type: "button", "aria-label": "管理排版", title: "管理排版" } });
+    setIcon(manage, "sliders-horizontal");
+    manage.disabled = this.copyBusy();
+    manage.onclick = () => this.manageThemes();
+    const refresh = tools.createEl("button", { cls: "oa-refresh", attr: { type: "button", "aria-label": "刷新预览", title: "刷新预览" } });
+    setIcon(refresh, "refresh-cw");
+    refresh.disabled = this.copyBusy();
     refresh.onclick = () => void this.refreshPreview();
 
     const stage = container.createDiv({ cls: "oa-preview-stage" });
-    const option = PREVIEW_DEVICE;
-    const device = stage.createDiv({ cls: "oa-preview-device oa-device-iphone16" });
-    device.createDiv({ cls: `oa-device-camera ${option.camera}`, attr: { "aria-hidden": "true" } });
-    const screen = device.createDiv({ cls: "oa-device-screen" });
-    const top = screen.createDiv({ cls: "oa-wechat-top" });
-    top.createSpan({ text: "‹" });
-    top.createEl("strong", { text: option.label });
-    top.createSpan({ text: "•••" });
-    const article = screen.createDiv({ cls: "oa-wechat-article" });
+    const article = createPhonePreview(stage, "oa-wechat-article", "手机预览 · " + PREVIEW_DEVICE.label);
     if (this.previewMarkdown) {
       try {
         const rendered = this.plugin.themeService.render(
-          this.previewMarkdown,
+          this.previewSourceMarkdown,
           currentThemeId,
           source => this.resolveImage(source),
+          layoutForNote(state, this.notePath),
         );
         this.previewHtml = rendered.html;
-        this.previewRenderKey = `${currentThemeId}:${rendered.themeHash}:${createHash("sha256").update(this.previewMarkdown).digest("hex")}`;
         this.previewRenderError = "";
       } catch (error) {
         this.previewRenderError = errorMessage(error);
@@ -2216,14 +807,39 @@ export class AgentView extends ItemView {
     }
     this.attachPreviewScrollSync(article);
     const footer = container.createDiv({ cls: "oa-preview-footer" });
-    const copy = footer.createEl("button", {
-      cls: "mod-cta",
+    const connected=hasDraftRoute(this.plugin.agentSettings);
+    const row=footer.createDiv({cls:"wx-deliver"});
+    const copy = row.createEl("button", {
+      cls: connected ? "" : "mod-cta",
       text: "复制微信格式",
       attr: { type: "button" },
     });
     const copyBusy = !["idle", "done", "failed", "cancelled"].includes(this.copyTaskState);
     copy.disabled = !this.previewMarkdown || !this.isPreviewThemeReady() || copyBusy;
-    copy.onclick = () => void this.copyPreview();
+    copy.onclick = () => void this.copyCurrentNote();
+    const sync = row.createEl("button",{ cls: connected ? "mod-cta" : "",text:connected ? "存入草稿箱":"连接公众号",attr:{type:"button"} });
+    sync.disabled = copyBusy || (connected && (!this.isPreviewThemeReady() || !this.previewMarkdown || this.previewStale));
+    sync.onclick = () => connected ? this.openDraft() : this.plugin.openSettings();
+    if (state.articleLayout === "auto" && !this.compactPreviewPending && this.previewMarkdown && !this.previewRenderError) {
+      const path = this.notePath, snapshot = this.previewSourceMarkdown;
+      const plan = this.plugin.themeService.bodyFormatting(snapshot);
+      const write = footer.createEl("button", {
+        cls: "oa-write-body-format",
+        text: "写入正文格式",
+        attr: { type: "button", title: this.previewStale ? "正文有改动，请先刷新预览" : "将分段、加粗、步骤和行内代码写入笔记；可在编辑器撤销" },
+      });
+      write.hidden = !plan.edits.length;
+      write.disabled = !plan.edits.length || this.previewStale || copyBusy || !this.isPreviewThemeReady();
+      write.onclick = async () => {
+        if (path !== this.notePath || snapshot !== this.previewSourceMarkdown || this.previewStale ||
+            this.plugin.getNoteState(path).articleLayout !== "auto") return;
+        try {
+          this.plugin.applyNoteEdits(path, plan.edits, snapshot);
+          await this.refreshPreview();
+          new Notice("正文格式已写入。可在正文编辑器撤销。");
+        } catch (error) { new Notice(errorMessage(error)); }
+      };
+    }
     if (copyBusy) {
       footer.createEl("span", { cls: "oa-copy-progress", text: this.copyProgress || "正在准备复制…" });
       const cancel = footer.createEl("button", { text: "取消", attr: { type: "button" } });
@@ -2242,24 +858,40 @@ export class AgentView extends ItemView {
     return "失败";
   }
 
-  private async selectPreviewTheme(selectedId: string): Promise<void> {
-    if (!selectedId || !this.notePath) return;
-    const state = this.plugin.getNoteState(this.notePath);
+  private async selectPreviewTheme(selectedId: string, mode: ArticleLayoutMode = "auto", palette?: string): Promise<void> {
+    if (!selectedId || !this.notePath || this.copyBusy()) return;
+    const notePath = this.notePath, note = this.noteGeneration, request = ++this.layoutRequest;
+    const current = () => request === this.layoutRequest && note === this.noteGeneration && notePath === this.notePath;
     try {
-      try {
-        this.plugin.themeService.getTheme(selectedId);
-      } catch {
-        await this.plugin.themeService.install(selectedId);
+      try { this.plugin.themeService.getTheme(selectedId); }
+      catch { await this.plugin.themeService.install(selectedId); }
+      if (!current() || !await this.loadPreview() || !current()) return;
+      const state = this.plugin.getNoteState(notePath);
+      const previous = { themeId: state.themeId, articleLayout: state.articleLayout, layoutPalette: state.layoutPalette };
+      const selectedPalette = palette ?? (selectedId === state.themeId ? state.layoutPalette : undefined);
+      if (selectedPalette && !this.plugin.themeService.listPalettes(selectedId).some(p=>p.id===selectedPalette)) {
+        throw new Error("此色板已移除，请从管理排版中恢复。");
       }
-      this.plugin.themeService.getTheme(selectedId);
+      // A malformed imported theme must not replace the note's working choice.
+      this.plugin.themeService.render(this.previewSourceMarkdown, selectedId, source => this.resolveImage(source),
+        layoutForNote({ ...state, articleLayout: mode, layoutPalette: selectedPalette }, notePath));
       state.themeId = selectedId;
+      state.articleLayout = mode;
+      state.layoutPalette = selectedPalette;
+      try {
+        if (previous.themeId !== selectedId || previous.articleLayout !== mode || previous.layoutPalette !== selectedPalette) await this.plugin.persist();
+      } catch (error) {
+        if (state.themeId === selectedId && state.articleLayout === mode && state.layoutPalette === selectedPalette) Object.assign(state, previous);
+        throw error;
+      }
+      if (!current()) return;
       this.compactPreviewPending = false;
       this.previewTheme = selectedId;
-      this.previewRenderKey = "";
+      this.browseGroup = "";
       this.previewRenderError = "";
-      await this.plugin.persist();
     } catch (error) {
-      new Notice(`无法切换排版：${errorMessage(error)}`);
+      if (!current()) return;
+      new Notice(`无法应用排版：${errorMessage(error)}`);
     }
     this.render();
   }
@@ -2293,491 +925,6 @@ export class AgentView extends ItemView {
     const markdown = this.plugin.findMarkdownView(this.notePath)?.editor.getValue()
       ?? await this.app.vault.cachedRead(file);
     return this.plugin.syncReferencedImages(this.notePath, markdown);
-  }
-
-  private async checkAgent(): Promise<boolean> {
-    const agent = this.plugin.agentSettings.activeChatAgent;
-    this.agentStatus = "checking";
-    this.render();
-    try {
-      this.agentVersion = await this.plugin.chatRuntime.check(agent);
-      if (agent !== this.plugin.agentSettings.activeChatAgent) return false;
-      this.agentStatus = "ready";
-    } catch {
-      if (agent !== this.plugin.agentSettings.activeChatAgent) return false;
-      this.agentVersion = "";
-      this.agentStatus = "missing";
-      this.render();
-      return false;
-    }
-    this.render();
-    return true;
-  }
-
-  async refreshAgentConnectionStatus(): Promise<void> {
-    await this.checkAgent();
-  }
-
-  private async refreshSkills(refresh = false): Promise<void> {
-    const requestId = ++this.skillScanRequestId;
-    const notePath = this.notePath;
-    this.skillDiscoveryState = "loading";
-    this.skillScanError = "";
-    this.skillFailureKind = "scan";
-    this.render();
-    let skills: LocalSkill[];
-    try {
-      skills = await this.plugin.discoverSkills(notePath, { refresh });
-    } catch (error) {
-      if (!isCurrentSkillScan(requestId, notePath, this.skillScanRequestId, this.notePath)) return;
-      this.skillDiscoveryState = "failed";
-      this.skillScanError = errorMessage(error);
-      new Notice(`Skill 扫描失败：${this.skillScanError}`);
-      this.render();
-      return;
-    }
-    if (!isCurrentSkillScan(requestId, notePath, this.skillScanRequestId, this.notePath)) return;
-    this.localSkills = skills;
-    this.skillDiscoveryState = skills.length ? "ready" : "empty";
-    const state = notePath ? this.plugin.getNoteState(notePath) : null;
-    const staleSkillPath = state?.activeSkillPath;
-    if (state && staleSkillPath && !findLocalSkillByPath(skills, staleSkillPath)) {
-      const pathStatus = this.plugin.getSkillPathStatus(staleSkillPath);
-      if (pathStatus.kind === "invalid") {
-        this.skillDiscoveryState = "failed";
-        this.skillFailureKind = "invalid";
-        this.skillScanError = pathStatus.reason;
-        new Notice(`Skill 文件无效：${this.skillScanError}`);
-        this.render();
-        return;
-      }
-      if (pathStatus.kind === "missing") {
-        delete state.activeSkillPath;
-        try {
-          await this.plugin.persist();
-        } catch (error) {
-          state.activeSkillPath = staleSkillPath;
-          if (!isCurrentSkillScan(requestId, notePath, this.skillScanRequestId, this.notePath)) return;
-          this.skillDiscoveryState = "failed";
-          this.skillFailureKind = "save";
-          this.skillScanError = errorMessage(error);
-          new Notice(`Skill 状态保存失败：${this.skillScanError}`);
-          this.render();
-          return;
-        }
-      }
-    }
-    if (isCurrentSkillScan(requestId, notePath, this.skillScanRequestId, this.notePath)) this.render();
-  }
-
-  private openSkillPicker(): void {
-    const state = this.plugin.getNoteState(this.notePath);
-    new SkillPickerModal(
-      this.app,
-      this.localSkills,
-      state.activeSkillPath ?? "",
-      path => this.selectChatSkill(path),
-      () => void this.refreshSkills(true),
-      () => new SkillInstallModal(this.app, async source => {
-        const skillsBeforeInstall = this.localSkills;
-        await this.plugin.installSkill(source);
-        await this.refreshSkills(true);
-        const installed = findNewlyInstalledSkill(skillsBeforeInstall, this.localSkills);
-        if (installed) {
-          try {
-            await this.selectChatSkill(installed.skillFile);
-            new Notice(`已安装并启用 Skill：${installed.name}`);
-          } catch (error) {
-            new Notice(`Skill ${installed.name} 已安装，但启用失败：${errorMessage(error)}`);
-            this.openSkillPicker();
-          }
-        } else {
-          new Notice("Skill 已安装到当前 Vault。");
-          this.openSkillPicker();
-        }
-      }).open(),
-    ).open();
-  }
-
-  private async selectChatSkill(skillPath: string): Promise<void> {
-    const state = this.plugin.getNoteState(this.notePath);
-    const previousSkillPath = state.activeSkillPath;
-    const skill = findLocalSkillByPath(this.localSkills, skillPath);
-    if (skillPath && !skill) {
-      throw new Error("只能启用 WriteX 已发现的本地 Skill。");
-    }
-    if (skill) state.activeSkillPath = skill.skillFile;
-    else delete state.activeSkillPath;
-    try {
-      await this.plugin.persist();
-    } catch (error) {
-      if (previousSkillPath) state.activeSkillPath = previousSkillPath;
-      else delete state.activeSkillPath;
-      this.render();
-      throw error;
-    }
-    this.render();
-  }
-
-  private async startNewConversation(): Promise<void> {
-    if (!this.notePath) return;
-    if (this.running) this.stopRun();
-    await this.plugin.clearConversation(this.notePath);
-    this.composerDraft = "";
-    this.composerAttachments = [];
-    this.pendingImageRequest = null;
-    this.outlineSession = false;
-    this.noteGeneration += 1;
-    this.outlineGeneration += 1;
-    this.saveComposerState();
-    this.selectionContext = this.plugin.captureActiveSelection();
-    this.activeTab = "chat";
-    this.render();
-  }
-
-  private async sendMessage(raw: string): Promise<void> {
-    const request = raw.trim();
-    const queuedAttachments = [...this.composerAttachments];
-    if ((!request && !queuedAttachments.length) || !this.notePath) return;
-    let requestNotePath = this.notePath;
-    let requestGeneration = this.noteGeneration;
-    let context = this.selectionContext ? { ...this.selectionContext } : undefined;
-    const requestedTurnMode = this.imageMode ? "chat" : this.chatMode;
-    const requestComposerState = {
-      draft: this.composerEl?.value ?? this.composerDraft,
-      attachments: queuedAttachments,
-      chatMode: this.chatMode,
-      outlineSession: this.outlineSession,
-    };
-    const agent = this.plugin.agentSettings.activeChatAgent;
-    const imageRequest = this.imageMode;
-    if (imageRequest ? this.imageRunning : this.running) return;
-    if (imageRequest && agent !== "codex") {
-      new Notice("当前 Agent 生图路径仍使用 Codex，请先切回 Codex。WriteX 不会静默切换 Agent。");
-      return;
-    }
-    if (imageRequest && queuedAttachments.length) {
-      new Notice("请先退出生图模式，再把图片或附件作为 Chat 上下文发送。");
-      return;
-    }
-    if (!imageRequest && this.agentStatus !== "ready") {
-      if (!(await this.checkAgent())) {
-        new Notice(`${AGENT_LABELS[agent]} CLI 未连接，请先在 WriteX 设置中完成配置。`);
-        return;
-      }
-    }
-    let file = this.app.vault.getAbstractFileByPath(requestNotePath);
-    if (!(file instanceof TFile)) {
-      const activeFile = this.app.workspace.getActiveFile();
-      if (activeFile instanceof TFile && activeFile.extension === "md") {
-        const oldPath = requestNotePath;
-        await this.plugin.rebindNotePath(oldPath, activeFile.path);
-        requestNotePath = activeFile.path;
-        if (this.notePath === oldPath) this.switchNote(activeFile.path);
-        requestGeneration = this.noteGeneration;
-        if (this.selectionContext?.filePath === oldPath) {
-          this.selectionContext = { ...this.selectionContext, filePath: activeFile.path, fileName: activeFile.basename };
-        } else {
-          this.selectionContext = null;
-        }
-        if (this.pendingImageRequest?.notePath === oldPath) this.pendingImageRequest.notePath = activeFile.path;
-        file = activeFile;
-      }
-    }
-    if (!(file instanceof TFile)) {
-      new Notice("当前 Markdown 笔记已经移动或删除。");
-      return;
-    }
-    const state = this.plugin.getNoteState(requestNotePath);
-    const model = configuredAgentModel(this.plugin.agentSettings, agent);
-    const reasoningEffort = agent === "codex" ? configuredCodexReasoningEffort(this.plugin.agentSettings) : "";
-    const activeSkill = findLocalSkillByPath(this.localSkills, state.activeSkillPath);
-    if (state.activeSkillPath && !activeSkill) {
-      new Notice("当前启用的 Skill 尚未加载，请重新扫描或先停用 Skill。");
-      return;
-    }
-    const skillSnapshot: ChatSkillSnapshot | undefined = activeSkill ? {
-      name: activeSkill.name,
-      path: activeSkill.skillFile,
-      sourceHash: activeSkill.sourceHash,
-    } : undefined;
-    const writingStyleProfile = styleEnabled(this.plugin.data.writingStyleProfile, state.writingStyleEnabled)
-      ? this.plugin.data.writingStyleProfile
-      : undefined;
-    const writingStyleSnapshot = writingStyleProfile ? {
-      revision: writingStyleProfile.revision,
-      sourceHash: sha256Text(writingStyleProfile.markdown),
-    } : undefined;
-    const turnMode = requestedTurnMode;
-    const outlineGeneration = this.outlineGeneration;
-    const outlineSession = !imageRequest && this.outlineSession && turnMode === "plan";
-    const userMessageId = createId("message");
-    let attachments: ChatAttachment[] = [];
-    try {
-      if (queuedAttachments.length) attachments = await this.plugin.stageChatAttachments(requestNotePath, userMessageId, queuedAttachments);
-    } catch (error) {
-      new Notice(errorMessage(error));
-      return;
-    }
-    state.messages.push({
-      id: userMessageId,
-      role: "user",
-      kind: "text",
-      content: request,
-      createdAt: Date.now(),
-      context,
-      attachments: attachments.length ? attachments : undefined,
-      mode: turnMode,
-      agent,
-      model: model || "默认",
-      reasoningEffort: reasoningEffort || undefined,
-      skill: skillSnapshot,
-    });
-    await this.plugin.persist();
-    const clearedRequestComposer = consumeCommittedComposerRequest({
-      states: this.noteComposerStates,
-      requestNotePath,
-      request: requestComposerState,
-      active: {
-        notePath: this.notePath,
-        state: {
-          draft: this.composerEl?.value ?? this.composerDraft,
-          attachments: this.composerAttachments,
-          chatMode: this.chatMode,
-          outlineSession: this.outlineSession,
-        },
-      },
-    });
-    if (clearedRequestComposer) {
-      this.composerDraft = "";
-      this.composerAttachments = [];
-      if (this.composerEl) this.composerEl.value = "";
-      this.saveComposerState();
-    }
-    if (imageRequest) {
-      if (this.notePath !== requestNotePath || this.noteGeneration !== requestGeneration) return;
-      this.imageMode = false;
-      this.pendingImageRequest = {
-        notePath: requestNotePath,
-        prompt: [
-          activeSkill ? buildExplicitSkillInstruction(activeSkill) : "",
-          request,
-          context?.text.trim() ? `文章选段参考：${context.text.trim()}` : "",
-        ].filter(Boolean).join("\n\n"),
-        context,
-        userMessageId,
-        imageSize: this.plugin.agentSettings.imageSize,
-        error: this.plugin.agentImageCapability === "unavailable"
-          ? "本次会话已确认当前 Codex 没有返回图片文件的能力。"
-          : undefined,
-      };
-      if (this.plugin.agentImageCapability === "unavailable") {
-        this.render();
-      } else {
-        await this.runPendingImageWithAgent();
-      }
-      return;
-    }
-
-    this.running = true;
-    this.runningTask = "chat";
-    const controller = new AbortController();
-    this.controller = controller;
-    this.render();
-    let turnSucceeded = false;
-    try {
-      const noteContent = await this.app.vault.cachedRead(file);
-      const related = outlineSession ? await this.collectOutlineRelatedContext(file, context?.text) : { context: "", paths: [] };
-      const conversationContext = outlineSession ? state.messages.slice(-6).map(message => `${message.role === "user" ? "用户" : "助手"}：${message.content}`).join("\n") : "";
-      const attachmentContext = attachments.map(attachment => ({
-        ...attachment,
-        absolutePath: join(this.plugin.getVaultBasePath(), attachment.filePath),
-      }));
-      const prompt = buildWritingPrompt({
-        request: request || "请阅读我附上的文件，并告诉我其中最值得继续写的内容。",
-        filePath: requestNotePath,
-        noteContent,
-        selection: context?.text,
-        maxContextChars: this.plugin.agentSettings.maxContextChars,
-        mode: turnMode,
-        skillInstruction: activeSkill ? buildExplicitSkillInstruction(activeSkill) : undefined,
-        styleInstruction: buildStyleInstruction(writingStyleProfile),
-        feedbackInstruction: buildFeedbackInstruction(this.plugin.data.feedbackMemory, agent, activeSkill?.name),
-        attachments: attachmentContext,
-        allowWebSearch: agent === "codex" && this.plugin.agentSettings.codexWebSearchEnabled,
-        relatedContext: related.context,
-        conversationContext,
-      });
-      const relatedNotePaths = related.paths.filter(path => prompt.includes(`来源：${path}`));
-      await runAndRecordAssistant(() => this.plugin.chatRuntime.runTurn({
-        agent,
-        cwd: this.plugin.getVaultBasePath(),
-        prompt,
-        sessionId: getAgentSession(state, agent),
-        model,
-        reasoningEffort: reasoningEffort || undefined,
-        imagePaths: attachments.filter(attachment => attachment.kind === "image")
-          .map(attachment => join(this.plugin.getVaultBasePath(), attachment.filePath)),
-        signal: controller.signal,
-      }), result => {
-        turnSucceeded = true;
-        const outlineResult = outlineSession ? parseOutlineResult(result.text) : { text: result.text, ready: false };
-        const completedOutline = outlineResult.ready;
-        const text = outlineResult.text;
-        setAgentSession(state, agent, result.threadId);
-        state.messages.push({
-          id: createId("message"),
-          role: "assistant",
-          kind: "text",
-          content: text,
-          createdAt: Date.now(),
-          context,
-          mode: turnMode,
-          agent,
-          model: model || "默认",
-          reasoningEffort: reasoningEffort || undefined,
-          webSearchCount: result.webSearchCount || undefined,
-          relatedNotePaths: relatedNotePaths.length ? relatedNotePaths : undefined,
-          skill: skillSnapshot,
-          writingStyle: writingStyleSnapshot,
-        });
-        if (completedOutline && this.outlineSession && this.controller === controller && this.notePath === requestNotePath && this.noteGeneration === requestGeneration && this.outlineGeneration === outlineGeneration) {
-          this.outlineSession = false;
-          this.chatMode = "chat";
-        }
-      });
-      await this.plugin.persist();
-    } catch (error) {
-      if (!controller.signal.aborted) new Notice(errorMessage(error));
-    } finally {
-      if (outlineSession && !turnSucceeded && this.controller === controller && this.notePath === requestNotePath && this.noteGeneration === requestGeneration && this.outlineGeneration === outlineGeneration) this.outlineSession = false;
-      this.running = false;
-      this.runningTask = null;
-      this.controller = null;
-      this.render();
-    }
-  }
-
-  private async runPendingImageWithAgent(): Promise<void> {
-    const pending = this.pendingImageRequest;
-    if (!pending || this.imageRunning || !this.notePath) return;
-    const controller = new AbortController();
-    this.startImageRun("agent-image", controller);
-    this.render();
-    try {
-      const asset = await this.plugin.generateImageWithAgent(
-        pending.notePath,
-        pending.prompt,
-        pending.userMessageId,
-        controller.signal,
-        pending.imageSize,
-      );
-      this.appendImageMessage(asset, pending.context, pending.notePath);
-      this.pendingImageRequest = null;
-      await this.plugin.persist();
-    } catch (error) {
-      pending.error = controller.signal.aborted ? "已停止 Agent 生图。" : errorMessage(error);
-    } finally {
-      this.finishImageRun();
-      this.render();
-    }
-  }
-
-  private async useOpenAIForPendingImage(): Promise<void> {
-    const pending = this.pendingImageRequest;
-    if (!pending || this.imageRunning || !this.notePath) return;
-    if (!this.plugin.agentSettings.hasImageApiKey) {
-      this.plugin.openSettings();
-      new Notice("先保存你自己的 OpenAI 图片 API Key，再回到 Chat 点击使用。");
-      return;
-    }
-    this.startImageRun("openai-image", null);
-    this.render();
-    try {
-      const asset = await this.plugin.generateImageWithOpenAI(
-        pending.notePath,
-        pending.prompt,
-        pending.userMessageId,
-        pending.imageSize,
-      );
-      this.appendImageMessage(asset, pending.context, pending.notePath);
-      this.pendingImageRequest = null;
-      await this.plugin.persist();
-    } catch (error) {
-      pending.error = errorMessage(error);
-    } finally {
-      this.finishImageRun();
-      this.render();
-    }
-  }
-
-  private async generatePromptForPendingImage(): Promise<void> {
-    const pending = this.pendingImageRequest;
-    if (!pending || this.running) return;
-    const file = this.app.vault.getAbstractFileByPath(pending.notePath);
-    if (!(file instanceof TFile)) return;
-    const state = this.plugin.getNoteState(pending.notePath);
-    this.running = true;
-    this.runningTask = "chat";
-    const controller = new AbortController();
-    this.controller = controller;
-    this.render();
-    try {
-      const noteContent = await this.app.vault.cachedRead(file);
-      const prompt = buildWritingPrompt({
-        request: `不要生成图片。请把下面的需求整理成一段可直接复制给任意生图模型的中文提示词，只输出提示词：\n${pending.prompt}`,
-        filePath: pending.notePath,
-        noteContent,
-        selection: pending.context?.text,
-        maxContextChars: this.plugin.agentSettings.maxContextChars,
-      });
-      const result = await this.plugin.runtime.runTurn({
-        cwd: this.plugin.getVaultBasePath(),
-        prompt,
-        threadId: getAgentSession(state, "codex"),
-        model: this.plugin.agentSettings.codexModel,
-        signal: controller.signal,
-      });
-      setAgentSession(state, "codex", result.threadId);
-      state.messages.push({
-        id: createId("message"),
-        role: "assistant",
-        kind: "text",
-        content: result.text,
-        createdAt: Date.now(),
-        context: pending.context,
-        agent: "codex",
-        model: this.plugin.agentSettings.codexModel || "默认",
-      });
-      this.pendingImageRequest = null;
-      await this.plugin.persist();
-    } catch (error) {
-      if (!controller.signal.aborted) pending.error = errorMessage(error);
-    } finally {
-      this.running = false;
-      this.runningTask = null;
-      this.controller = null;
-      this.render();
-    }
-  }
-
-  private appendImageMessage(asset: ImageAsset, context?: SelectionContext, notePath = this.notePath): void {
-    this.plugin.getNoteState(notePath).messages.push({
-      id: createId("message"),
-      role: "assistant",
-      kind: "image",
-      content: asset.prompt ?? asset.name,
-      createdAt: Date.now(),
-      context,
-      assetId: asset.id,
-      agent: "codex",
-      model: asset.model ?? (this.plugin.agentSettings.codexModel || "默认"),
-    });
-  }
-
-  private stopRun(): void {
-    this.outlineSession = false;
-    this.controller?.abort();
   }
 
   private stopImageRun(): void {
@@ -2849,24 +996,12 @@ export class AgentView extends ItemView {
       const generated = provider === "agent"
         ? await this.plugin.generateImageWithAgent(notePath, asset.prompt, asset.messageId, controller?.signal)
         : await this.plugin.generateImageWithOpenAI(notePath, asset.prompt, asset.messageId);
-      this.appendImageMessage(generated, undefined, notePath);
       await this.plugin.persist();
       this.galleryFilter = "generated";
       this.selectedAssetId = generated.id;
       new Notice("已用原提示词生成新图，旧图已保留。");
     } catch (error) {
-      if (provider === "agent") {
-        this.pendingImageRequest = {
-          notePath,
-          prompt: asset.prompt,
-          userMessageId: asset.messageId ?? createId("message"),
-          imageSize: this.plugin.agentSettings.imageSize,
-          error: errorMessage(error),
-        };
-        this.activeTab = "chat";
-      } else {
-        new Notice(errorMessage(error));
-      }
+      new Notice(controller?.signal.aborted ? "已停止生图。" : errorMessage(error));
     } finally {
       this.regeneratingAssetId = "";
       this.finishImageRun();
@@ -2878,7 +1013,6 @@ export class AgentView extends ItemView {
     const loaded = await this.loadPreview();
     if (!loaded) return;
     this.render();
-    new Notice("公众号预览已刷新。");
   }
 
   private async loadPreview(): Promise<boolean> {
@@ -2890,13 +1024,15 @@ export class AgentView extends ItemView {
       notePath,
       generation,
       isCurrent: (path, token) => this.notePath === path && this.previewLoadGeneration === token,
-      read: () => this.app.vault.cachedRead(file),
+      read: () => this.plugin.readNoteMarkdown(notePath),
       commit: markdown => {
-        this.previewMarkdown = markdown;
+        this.previewSourceMarkdown = markdown;
+        this.previewMarkdown = removeMaterialCallouts(markdown);
+        this.previewStale = false;
         this.previewFilePath = file.path;
         this.previewUpdatedAt = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date());
       },
-    });
+    }).catch(error => { new Notice("读取文章失败：" + errorMessage(error)); return false; });
   }
 
   private async copyCurrentNote(): Promise<void> {
@@ -2922,6 +1058,11 @@ export class AgentView extends ItemView {
       const plan = await this.createCopyPlan(controller.signal);
       if (controller.signal.aborted) {
         this.finishCopyTask("cancelled", "已取消复制");
+        return;
+      }
+      const auto = autoCopyChoice(plan);
+      if (auto) {
+        await this.executeCopyChoice(auto, plan);
         return;
       }
       this.copyProgress = "复制预检完成，等待选择处理路径";
@@ -2998,9 +1139,10 @@ export class AgentView extends ItemView {
 
   private renderCopyHtml(replacements: Map<string, string>, textOnly: boolean, excludedSources = new Set<string>()): string {
     const html = this.plugin.themeService.render(
-      this.previewMarkdown,
+      this.previewSourceMarkdown,
       this.previewTheme,
       source => excludedSources.has(source) ? `writex-excluded:${encodeURIComponent(source)}` : replacements.get(source) ?? source,
+      layoutForNote(this.plugin.getNoteState(this.notePath), this.notePath),
     ).html;
     const withoutExcluded = html.replace(/<img\b[^>]*writex-excluded:[^>]*>/gi, "");
     return textOnly ? withoutExcluded.replace(/<img\b[^>]*>/gi, "") : withoutExcluded;
@@ -3347,109 +1489,13 @@ export class AgentView extends ItemView {
 
   private resetPreviewState(): void {
     this.previewLoadGeneration += 1;
+    this.previewStale = false;
     this.previewMarkdown = "";
+    this.previewSourceMarkdown = "";
     this.previewFilePath = "";
     this.previewUpdatedAt = "未刷新";
     this.previewHtml = "";
-    this.previewRenderKey = "";
     this.previewRenderError = "";
-  }
-
-  private imageMarkdown(asset: ImageAsset): string {
-    const file = this.app.vault.getAbstractFileByPath(asset.filePath);
-    return file instanceof TFile ? `!${this.app.fileManager.generateMarkdownLink(file, this.notePath)}` : "";
-  }
-
-  private armAssistantBlockDrag(start: PointerEvent, blockEl: HTMLElement, markdown: string): void {
-    if (start.button !== 0) return;
-    this.clearBlockDropHandlers?.();
-    this.suppressBlockHandleClick = false;
-    const notePath = this.notePath;
-    const ownerDocument = blockEl.ownerDocument;
-    let moved = false;
-    let indicator: HTMLElement | null = null;
-    let ghost: HTMLElement | null = null;
-
-    const hideIndicator = (): void => {
-      indicator?.remove();
-      indicator = null;
-    };
-    const showIndicator = (top: number, left: number, right: number): void => {
-      indicator ??= ownerDocument.body.createDiv({ cls: "oa-block-drop-indicator" });
-      indicator.style.top = `${top}px`;
-      indicator.style.left = `${left}px`;
-      indicator.style.width = `${Math.max(0, right - left)}px`;
-    };
-    const showGhost = (event: PointerEvent): void => {
-      if (!ghost) {
-        ghost = ownerDocument.body.createDiv({ cls: "oa-block-drag-ghost", attr: { "aria-hidden": "true" } });
-        const icon = ghost.createSpan();
-        setIcon(icon, "hand");
-        const text = markdownToPlainText(markdown).replace(/\s+/g, " ").trim();
-        ghost.createSpan({ text: text.slice(0, 120) || "空内容块" });
-      }
-      ghost.style.transform = `translate3d(${event.clientX + 14}px, ${event.clientY + 14}px, 0) rotate(-1deg)`;
-    };
-    const cleanup = (): void => {
-      ownerDocument.removeEventListener("pointermove", move, true);
-      ownerDocument.removeEventListener("pointerup", finish, true);
-      ownerDocument.removeEventListener("pointercancel", finish, true);
-      ownerDocument.removeEventListener("keydown", cancelWithKeyboard, true);
-      hideIndicator();
-      ghost?.remove();
-      ghost = null;
-      blockEl.removeClass("is-dragging");
-      if (this.clearBlockDropHandlers === cleanup) this.clearBlockDropHandlers = null;
-    };
-    const suppressNextClick = (): void => {
-      this.suppressBlockHandleClick = true;
-      window.setTimeout(() => { this.suppressBlockHandleClick = false; }, 0);
-    };
-    const move = (event: PointerEvent): void => {
-      if (event.pointerId !== start.pointerId) return;
-      if (!moved && Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 6) return;
-      moved = true;
-      blockEl.addClass("is-dragging");
-      event.preventDefault();
-      showGhost(event);
-      const target = this.plugin.resolveAssistantDropTarget(notePath, event.clientX, event.clientY);
-      if (target.kind === "precise") showIndicator(target.markerTop, target.left, target.right);
-      else hideIndicator();
-    };
-    const finish = (event: PointerEvent): void => {
-      if (event.pointerId !== start.pointerId) return;
-      const shouldInsert = moved && event.type === "pointerup";
-      const target = shouldInsert
-        ? this.plugin.resolveAssistantDropTarget(notePath, event.clientX, event.clientY)
-        : null;
-      cleanup();
-      if (!shouldInsert || !target) return;
-      event.preventDefault();
-      suppressNextClick();
-      if (target.kind === "precise") {
-        void this.plugin.insertAssistantBlock(notePath, markdown, target.offset, target.view)
-          .catch(error => new Notice(errorMessage(error)));
-      } else if (target.kind === "cursor-fallback") {
-        void this.plugin.insertAssistantBlock(notePath, markdown, undefined, target.view)
-          .then(() => new Notice("未识别拖放位置，已插入当前光标。"))
-          .catch(error => new Notice(errorMessage(error)));
-      } else {
-        new Notice(target.reason);
-      }
-    };
-    const cancelWithKeyboard = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        if (moved) suppressNextClick();
-        cleanup();
-      }
-    };
-
-    ownerDocument.addEventListener("pointermove", move, true);
-    ownerDocument.addEventListener("pointerup", finish, true);
-    ownerDocument.addEventListener("pointercancel", finish, true);
-    ownerDocument.addEventListener("keydown", cancelWithKeyboard, true);
-    this.clearBlockDropHandlers = cleanup;
   }
 
   private armImageDrag(start: PointerEvent, card: HTMLElement, asset: ImageAsset): void {
@@ -3509,17 +1555,4 @@ export class AgentView extends ItemView {
       this.clearImageDropHandlers = null;
     };
   }
-}
-
-function autoGrow(textarea: HTMLTextAreaElement): void {
-  textarea.setCssProps({ height: "auto" });
-  textarea.setCssProps({ height: `${Math.min(180, Math.max(76, textarea.scrollHeight))}px` });
-}
-
-function createId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-function formatTime(timestamp: number): string {
-  return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(timestamp));
 }

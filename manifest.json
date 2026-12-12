@@ -1,9 +1,9 @@
 {
   "id": "writex",
   "name": "WriteX",
-  "version": "0.6.2",
+  "version": "1.0.0",
   "minAppVersion": "1.11.4",
-  "description": "AI 增强原创写作：调用本地 Agent（Codex/Claude/WorkBuddy）完成记录、创作、排版与草稿同步。",
+  "description": "公众号排版工作室：按文章类型选模板，点选段落调样式，制作 SVG 图卡与文字短片，复制微信格式或存入草稿箱。",
   "author": "Pakco",
   "isDesktopOnly": true
 }

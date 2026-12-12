@@ -31,6 +31,8 @@ export interface CodexImageRequest {
   size?: ImageSize;
   model?: string;
   reasoningEffort?: Exclude<CodexReasoningEffort, "">;
+  // 风格包参考图（绝对路径），经 --image 附给 Codex，只学画风。
+  referenceImages?: string[];
   signal?: AbortSignal;
 }
 
@@ -89,6 +91,7 @@ export function buildWritingPrompt(input: {
   allowWebSearch?: boolean;
   relatedContext?: string;
   conversationContext?: string;
+  skeletonContext?: string;
 }): string {
   const context = allocateWritingContext({
     noteContent: input.noteContent,
@@ -129,6 +132,7 @@ export function buildWritingPrompt(input: {
     input.styleInstruction?.trim() || "",
     input.skillInstruction?.trim() || "",
     attachments,
+    input.skeletonContext?.trim() || "",
     `当前笔记：${input.filePath}`,
     selection,
     "当前笔记内容：",
@@ -177,7 +181,10 @@ export function preserveSelectionWhitespace(original: string, replacement: strin
   return `${leading}${replacement}${trailing}`;
 }
 
-const CODEX_CANDIDATES = [
+// ChatGPT App 2026-09 起把 CLI 挪到 codex-cli/bin；旧位置保留给没更新的安装。
+export const CODEX_CANDIDATES = [
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+  "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
   "/Applications/ChatGPT.app/Contents/Resources/codex",
   "/Applications/Codex.app/Contents/Resources/codex",
   "/opt/homebrew/bin/codex",
@@ -237,7 +244,7 @@ export function buildCodexNoToolArgs(request: Pick<CodexTurnRequest, "cwd" | "mo
 }
 
 export function buildCodexImageArgs(
-  request: Pick<CodexImageRequest, "cwd" | "outputDirectory" | "model" | "reasoningEffort">,
+  request: Pick<CodexImageRequest, "cwd" | "outputDirectory" | "model" | "reasoningEffort" | "referenceImages">,
 ): string[] {
   const model = request.model?.trim();
   const modelArgs = model ? ["--model", model] : [];
@@ -252,6 +259,7 @@ export function buildCodexImageArgs(
     "--ignore-rules",
     ...modelArgs,
     ...reasoningArgs,
+    ...(request.referenceImages?.length ? ["--image", ...request.referenceImages] : []),
     "--sandbox",
     "workspace-write",
     "-C",
@@ -260,7 +268,7 @@ export function buildCodexImageArgs(
   ];
 }
 
-export function buildCodexImagePrompt(input: Pick<CodexImageRequest, "prompt" | "outputDirectory" | "size">): string {
+export function buildCodexImagePrompt(input: Pick<CodexImageRequest, "prompt" | "outputDirectory" | "size" | "referenceImages">): string {
   const sizeLabel: Record<ImageSize, string> = {
     "1536x1024": "横图 3:2",
     "1024x1024": "方图 1:1",
@@ -272,6 +280,8 @@ export function buildCodexImagePrompt(input: Pick<CodexImageRequest, "prompt" | 
     `将最终选定的一张图片保存或复制到这个已经存在的输出目录：${input.outputDirectory}`,
     input.size ? `目标画布：${input.size.replace("x", " × ")}（${sizeLabel[input.size]}）。请严格按这个比例构图。` : "",
     "只允许向这个输出目录写入生成结果。最终回复简短说明即可，不要输出二进制或 base64。",
+    // 生图工具只吃文字：参考图必须先被“翻译”成精确的画风描述，否则画风会跑掉（实测过）。
+    input.referenceImages?.length ? `已附上 ${input.referenceImages.length} 张风格参考图。生成前先仔细看参考图，逐项写下它们的画风：线条（粗细、是否手绘）、颜色（是否黑白、用了哪几种颜色、是否上色填充）、人物和物体的画法（简笔/写实）、背景和留白。然后把这段画风描述放在生图提示词最前面，严格照这个画风画；画面内容按下面的要求，不要照搬参考图里的内容和文字。` : "",
     "用户的图片要求：",
     "---",
     input.prompt.trim(),

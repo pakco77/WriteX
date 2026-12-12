@@ -1,3 +1,4 @@
+import { createPhonePreview } from "./phonePreview";
 import { createHash } from "node:crypto";
 import { App, FuzzySuggestModal, Modal, Notice, sanitizeHTMLToDom, TFile } from "obsidian";
 import type ObsidianAgentPlugin from "./main";
@@ -124,6 +125,17 @@ class ThemeVaultSourceModal extends FuzzySuggestModal<TFile> {
   }
 }
 
+// The bundled examples refer to demo PNGs, not real Vault attachments.
+function showExampleArtwork(container: HTMLElement): void {
+  for (const image of container.querySelectorAll("img")) {
+    const art = document.createElement("span");
+    art.className = "oa-theme-sample-art";
+    art.setAttribute("role", "img");
+    art.setAttribute("aria-label", image.alt || "示例配图");
+    image.replaceWith(art);
+  }
+}
+
 class ThemeCompilePreviewModal extends Modal {
   private settled = false;
 
@@ -141,8 +153,10 @@ class ThemeCompilePreviewModal extends Modal {
     this.modalEl.addClass("oa-theme-compile-preview-modal");
     this.setTitle(`预览编译排版 · ${this.themeName}`);
     this.contentEl.createEl("p", { text: this.detail });
-    const preview = this.contentEl.createDiv({ cls: "oa-theme-compile-preview" });
+    const stage = this.contentEl.createDiv({ cls: "oa-theme-compile-preview" });
+    const preview = createPhonePreview(stage, "oa-theme-compile-article", "编译预览 · " + this.themeName);
     preview.appendChild(sanitizeHTMLToDom(this.html));
+    showExampleArtwork(preview);
     const actions = this.contentEl.createDiv({ cls: "oa-modal-actions" });
     const cancel = actions.createEl("button", { text: "不安装", attr: { type: "button" } });
     cancel.onclick = () => this.close();
@@ -171,20 +185,25 @@ class ThemeUsageGuideModal extends Modal {
   override onOpen(): void {
     this.modalEl.addClass("oa-theme-guide-modal");
     this.setTitle(`使用说明 · ${this.themeName}`);
-    this.contentEl.createEl("p", {
-      cls: "oa-theme-guide-intro",
-      text: "左边是 Obsidian 正文里写的符号，右边是这篇排版下的真实效果。摘要条需要在文章最前面写 summary。",
-    });
-    const list = this.contentEl.createDiv({ cls: "oa-theme-guide-list" });
+    const main = this.contentEl.createDiv({ cls: "oa-theme-guide-split" });
+    const list = main.createDiv({ cls: "oa-theme-guide-list" });
+    const stage = main.createDiv({ cls: "oa-theme-guide-stage" });
+    const examples = createPhonePreview(stage, "oa-theme-guide-examples", "排版示例 · " + this.themeName);
     for (const entry of this.entries) {
-      const row = list.createDiv({ cls: "oa-theme-guide-row" });
-      const syntax = row.createDiv({ cls: "oa-theme-guide-syntax" });
+      const syntax = list.createEl("button", { cls: "oa-theme-guide-syntax", attr: { type: "button" } });
       syntax.createEl("strong", { text: entry.label });
-      const code = syntax.createEl("pre");
-      code.createEl("code", { text: entry.syntax });
+      syntax.createEl("code", { text: entry.syntax });
+      const row = examples.createDiv({ cls: "oa-theme-guide-row" });
+      row.createSpan({ cls: "oa-theme-guide-label", text: entry.label });
       const demo = row.createDiv({ cls: "oa-theme-guide-demo" });
       if (entry.html) demo.appendChild(sanitizeHTMLToDom(entry.html));
       else demo.createEl("p", { cls: "oa-theme-guide-missing", text: "该排版未提供此组件。" });
+      if (entry.id === "image") showExampleArtwork(demo);
+      syntax.onclick = () => {
+        examples.scrollTop = row.offsetTop;
+        examples.querySelector(".is-current")?.classList.remove("is-current");
+        row.classList.add("is-current");
+      };
     }
   }
 
@@ -314,7 +333,7 @@ export class ThemeLibraryModal extends Modal {
     const palettes = this.service.listPalettes(item.id);
     if (palettes.length > 0) {
       const paletteField = actions.createEl("label", { cls: "oa-theme-palette" });
-      paletteField.createEl("span", { text: "色板" });
+      paletteField.createEl("span", { text: "默认色板" });
       const select = paletteField.createEl("select");
       select.createEl("option", { text: "默认", value: "" });
       const current = this.service.getPaletteId(item.id);
@@ -465,7 +484,7 @@ export class ThemeLibraryModal extends Modal {
       const bytes = new TextEncoder().encode(`${JSON.stringify(theme, null, 2)}\n`);
       const themeHash = createHash("sha256").update(bytes).digest("hex");
       const preview = renderTheme(
-        "# 标题\n\n这是一段 **公众号正文**。\n\n> 这是引用。\n\n![图片](preview.png)",
+        "# 早晨的渡口\n\n六点半，第一班船离开码头。船尾的浪把**水里的月亮**揉成一条银线。\n\n![渡口的晨光](preview.png)\n\n## 等船的人\n\n> 每天过河的人，认得每一班船的声音。\n\n候船室的墙上，贴着一张被阳光晒白的时刻表。",
         theme,
         () => "",
       );

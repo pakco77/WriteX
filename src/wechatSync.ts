@@ -144,6 +144,7 @@ export function measureWeChatContent(html: string, visibleBody = visibleHtmlText
   return { visibleBodyCharacters: characterCount(visibleBody), htmlCharacters: Array.from(html).length, htmlBytes: utf8Bytes(html) };
 }
 export const MAX_TITLE_GRAPHEMES = 60;
+export const WECHAT_VERIFIED_HTML_CHARS = 30105;
 export const MAX_CONTENT_IMAGE_BYTES = 1024 * 1024;
 export const MAX_COVER_IMAGE_BYTES = 10 * 1024 * 1024;
 export const ASSET_PLACEHOLDER_PREFIX = "https://write.invalid/assets/";
@@ -310,8 +311,12 @@ export function preflightDraft(input: PreflightInput): PreflightIssue[] {
   if (characterCount(input.metadata.author) > 16) block("author_too_long", "作者不能超过 16 个字。");
   if (characterCount(input.metadata.digest) > 120) block("digest_too_long", "摘要不能超过 120 个字。");
   const content = measureWeChatContent(input.html);
-  if (content.htmlCharacters >= 20000 || content.htmlBytes >= 1024 * 1024) {
-    block("content_too_long", `可见正文 ${content.visibleBodyCharacters} 字；排版 HTML ${content.htmlCharacters}/20000 字符，${content.htmlBytes}/1048576 bytes。请精简排版或走复制路径。`);
+  // 2026-10-09 实测：微信草稿接受了 30,105 字符的排版 HTML，文档里的“2 万字符”并不按 HTML 算。
+  // 只拦确定的 1 MB；超过已实测长度只提醒，真超了由微信返回 45002，Relay 会原样说明。
+  if (content.htmlBytes >= 1024 * 1024) {
+    block("content_too_long", `排版后 HTML ${content.htmlBytes} bytes，超过微信草稿 1 MB 上限。`);
+  } else if (content.htmlCharacters > WECHAT_VERIFIED_HTML_CHARS) {
+    warn("content_long", `排版后 HTML ${content.htmlCharacters} 字符，超过已实测可传的 ${WECHAT_VERIFIED_HTML_CHARS} 字符；可以先试，微信拒收会明确提示。`);
   }
   if (!input.cover) warn("placeholder_cover_pending", "未选择封面，将使用 900×383 纯白占位封面。");
   for (const asset of input.contentAssets ?? []) {
@@ -361,4 +366,14 @@ export function preflightDraft(input: PreflightInput): PreflightIssue[] {
   if (!input.metadata.author) warn("empty_author", "作者为空，将由公众号账号规则处理。");
   if (!input.metadata.digest) warn("empty_digest", "摘要为空，微信可能从正文自动提取。");
   return issues;
+}
+
+// 一键存草稿：只有需要作者拿主意的情况才打开确认弹窗。图片转换、作者/摘要为空属于已自动处理或无伤大雅。
+const QUICK_SYNC_ACCEPTED_WARNINGS = new Set(["image_converted", "empty_author", "empty_digest"]);
+export function quickSyncReview(input: { issues: PreflightIssue[]; remoteImages: number; pendingAnimationConversions: number }): string {
+  const issue = input.issues.find(item => item.level === "block" || (item.level === "warn" && !QUICK_SYNC_ACCEPTED_WARNINGS.has(item.code)));
+  if (issue) return issue.message;
+  if (input.remoteImages) return `${input.remoteImages} 张远程图片需要先保存到 Vault`;
+  if (input.pendingAnimationConversions) return `${input.pendingAnimationConversions} 张动态 GIF 需要你决定是否转静态`;
+  return "";
 }

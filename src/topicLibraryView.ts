@@ -1,8 +1,7 @@
-import { ItemView, Menu, Modal, Notice, TFile, WorkspaceLeaf, setIcon } from "obsidian";
+import { ItemView, Menu, Modal, Notice, TFile, WorkspaceLeaf, setIcon, setTooltip } from "obsidian";
 import type ObsidianAgentPlugin from "./main";
 import { groupTopicsByCreatedAt } from "./topics";
 import { saveQuickTopicInput, searchDraftForTopicActivation, shouldSaveQuickTopicOnKey, shouldScrollFocusedTopic } from "./topicLibraryController";
-import { orderTopicsForRatingSort, visibleTopicsForRatingFilter, type TopicRatingFilter, type TopicRatingSort } from "./topicStrategy";
 import type { TopicDecisionValue, TopicIdea } from "./types";
 
 export const TOPIC_LIBRARY_VIEW_TYPE = "writex-topic-library-view";
@@ -18,8 +17,7 @@ export class TopicLibraryView extends ItemView {
   private quickDraft = "";
   private searchDraft = "";
   private saving = false;
-  private ratingFilter: TopicRatingFilter = "all";
-  private ratingSort: TopicRatingSort = "recent";
+  private decisionFilter: "all" | TopicDecisionValue = "all";
   private topicCountEl: HTMLElement | null = null;
   private cardsEl: HTMLElement | null = null;
 
@@ -33,8 +31,11 @@ export class TopicLibraryView extends ItemView {
 
   override async onOpen(): Promise<void> {
     this.contentEl.addClass("oa-topic-library-view");
-    this.registerEvent(this.app.vault.on("rename", file => {
-      if (file instanceof TFile && file.path === this.candidateTargetPath) this.render();
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+      if (file instanceof TFile && oldPath === this.candidateTargetPath) {
+        this.candidateTargetPath = file.path;
+        this.render();
+      }
     }));
     this.render();
   }
@@ -52,85 +53,71 @@ export class TopicLibraryView extends ItemView {
     this.render();
   }
 
-  refresh(): void { this.render(); }
+  private settingsOpen = false;
 
   private render(): void {
     const root = this.contentEl;
     root.empty();
-    const header = root.createDiv({ cls: "oa-topic-page-header" });
-    header.createEl("h2", { text: "WriteX 选题库" });
-    this.topicCountEl = header.createEl("span", { text: `${this.plugin.data.topics.length} 条` });
-    root.createEl("p", { cls: "oa-topic-intro", text: "把还没开始写、但不想忘记的一句话收住。只保存在本地，不会自动调用 Agent。" });
-    const controls = root.createDiv({ cls: "oa-topic-page-controls" });
-    const quick = controls.createEl("input", { cls: "oa-topic-quick-input", attr: { type: "text", maxlength: "120", placeholder: "想到什么，回车收住……", "aria-label": "快速记录选题" } });
+    root.addClass("wx-tlib");
+    const header = root.createDiv({ cls: "oa-topic-page-header wx-tlib-header" });
+    header.createEl("h2", { text: "选题库" });
+    this.topicCountEl = header.createEl("span", { cls: "wx-tlib-count", text: `${this.plugin.data.topics.length}` });
+    const intro = header.createSpan({ cls: "wx-tlib-info" });
+    setIcon(intro, "info");
+    setTooltip(intro, "选题保存在本地。一个选题可关联一篇 Markdown 笔记。", { placement: "bottom" });
+
+    const capture = root.createDiv({ cls: "wx-tlib-capture" });
+    const quick = capture.createEl("input", { cls: "oa-topic-quick-input", attr: { type: "text", maxlength: "120", placeholder: "想到什么，回车收住……", "aria-label": "快速记录选题" } });
     quick.value = this.quickDraft;
     quick.disabled = this.saving;
     quick.oninput = () => { this.quickDraft = quick.value; };
     quick.onkeydown = event => {
       if (shouldSaveQuickTopicOnKey(event.key, event.isComposing)) { event.preventDefault(); void this.saveQuickTopic(quick); }
     };
-    const search = controls.createEl("input", { cls: "oa-topic-search-input", attr: { type: "search", placeholder: "搜索标题或来源", "aria-label": "搜索选题" } });
+    const searchBox = capture.createDiv({ cls: "wx-tlib-search" });
+    setIcon(searchBox.createSpan({ cls: "wx-tlib-search-icon" }), "search");
+    const search = searchBox.createEl("input", { cls: "oa-topic-search-input", attr: { type: "search", placeholder: "搜索标题或来源", "aria-label": "搜索选题" } });
     search.value = this.searchDraft;
     search.oninput = () => { this.searchDraft = search.value; this.renderCards(); };
-    const ratingFilter = controls.createEl("select", { attr: { "aria-label": "选题评级筛选" } });
-    ([['all', '全部'], ['high', '高星'], ['unrated', '未评级'], ['stale', '待更新']] as const).forEach(([value, text]) => ratingFilter.createEl("option", { value, text }));
-    ratingFilter.value = this.ratingFilter;
-    ratingFilter.onchange = () => { this.ratingFilter = ratingFilter.value as TopicRatingFilter; this.renderCards(); };
-    const ratingSort = controls.createEl("select", { attr: { "aria-label": "选题排序" } });
-    ([['recent', '最新'], ['stars', '星级']] as const).forEach(([value, text]) => ratingSort.createEl("option", { value, text }));
-    ratingSort.value = this.ratingSort;
-    ratingSort.onchange = () => { this.ratingSort = ratingSort.value as TopicRatingSort; this.renderCards(); };
-    const profile = root.createDiv({ cls: "oa-topic-positioning" });
-    profile.createEl("strong", { text: this.plugin.data.topicPositioningProfile ? `账号定位：${this.plugin.data.topicPositioningProfile.path}` : "账号定位：尚未选择" });
-    const positioning = profile.createEl("select", { attr: { "aria-label": "账号定位 Markdown" } });
-    positioning.createEl("option", { value: "", text: "选择一份 Markdown 作为账号定位…" });
-    for (const file of this.app.vault.getMarkdownFiles().sort((a, b) => a.path.localeCompare(b.path))) positioning.createEl("option", { value: file.path, text: file.path });
-    positioning.value = this.plugin.data.topicPositioningProfile?.path ?? "";
-    const savePositioning = profile.createEl("button", { text: "保存定位", attr: { type: "button" } });
-    savePositioning.onclick = async () => {
-      const file = this.app.vault.getAbstractFileByPath(positioning.value);
-      if (!(file instanceof TFile)) { new Notice("请选择一份 Markdown 文件。"); return; }
-      try { await this.plugin.setTopicPositioningProfile(file.path, await this.app.vault.read(file)); this.render(); }
-      catch (error) { new Notice(errorMessage(error)); }
-    };
-    const openPositioning = profile.createEl("button", { text: "打开定位", attr: { type: "button" } });
-    openPositioning.disabled = !this.plugin.data.topicPositioningProfile;
-    openPositioning.onclick = async () => {
-      const selected = this.app.vault.getAbstractFileByPath(positioning.value || this.plugin.data.topicPositioningProfile?.path || "");
-      if (!(selected instanceof TFile)) { new Notice("请先选择一份账号定位 Markdown。"); return; }
-      await this.app.workspace.getLeaf("tab").openFile(selected);
-    };
-    const createPositioning = profile.createEl("button", { text: "新建定位模板", attr: { type: "button" } });
-    createPositioning.onclick = async () => {
-      const path = "账号定位.md";
-      if (this.app.vault.getAbstractFileByPath(path)) { new Notice("账号定位.md 已存在，请在上方选择它。"); return; }
-      const template = "# 账号定位\n\n## 为谁写\n\n\n## 内容主线\n\n\n## 我有什么一手经验\n\n\n## 当前目标\n\n\n## 不写什么\n";
-      try {
-        const file = await this.app.vault.create(path, template);
-        await this.plugin.setTopicPositioningProfile(file.path, template);
-        await this.app.workspace.getLeaf("tab").openFile(file);
-        this.render();
-      }
-      catch (error) { new Notice(errorMessage(error)); }
-    };
-    const targetRow = root.createDiv({ cls: "oa-topic-target-row" });
-    targetRow.createEl("label", { text: "关联已有文章", attr: { for: "writex-topic-target" } });
-    const target = targetRow.createEl("select", { attr: { id: "writex-topic-target", "aria-label": "继续到目标笔记" } });
-    target.createEl("option", { value: "", text: "选择一篇 Markdown 文章…" });
-    for (const file of this.app.vault.getMarkdownFiles().sort((a, b) => a.path.localeCompare(b.path))) {
-      target.createEl("option", { value: file.path, text: file.path });
+
+    const bar = root.createDiv({ cls: "oa-topic-page-controls wx-tlib-bar" });
+    const group = bar.createDiv({ cls: "wx-pills", attr: { role: "group", "aria-label": "选题决定" } });
+    for (const value of ["all", "adopt", "defer", "dismiss"] as const) {
+      const selected = this.decisionFilter === value;
+      const pill = group.createEl("button", {
+        cls: `wx-pill${selected ? " is-on" : ""}`,
+        text: value === "all" ? "全部" : decisionLabel(value),
+        attr: { type: "button", "aria-pressed": String(selected) },
+      });
+      pill.onclick = () => { this.decisionFilter = value; this.render(); };
     }
-    target.value = this.targetFile() ? this.candidateTargetPath : "";
-    target.onchange = () => { this.candidateTargetPath = target.value; this.render(); };
+    bar.createDiv({ cls: "wx-grow" });
+    const toggle = bar.createEl("button", { cls: `wx-tlib-settings${this.settingsOpen ? " is-on" : ""}`, attr: { type: "button", "aria-expanded": String(this.settingsOpen) } });
+    setIcon(toggle.createSpan(), "sliders-horizontal");
+    toggle.createSpan({ text: this.targetFile()?.basename ?? "选择关联文章" });
+    toggle.onclick = () => { this.settingsOpen = !this.settingsOpen; this.render(); };
+    if (this.settingsOpen) this.renderSettings(root);
+
     this.cardsEl = root.createDiv({ cls: "oa-topic-card-host" });
     this.renderCards();
+  }
+
+  private renderSettings(root: HTMLElement): void {
+    const panel = root.createDiv({ cls: "wx-tlib-panel" });
+    const targetRow = panel.createDiv({ cls: "oa-topic-target-row wx-tlib-row" });
+    targetRow.createEl("label", { cls: "wx-tlib-label", text: "关联已有文章", attr: { for: "writex-topic-target" } });
+    const target = targetRow.createEl("select", { attr: { id: "writex-topic-target", "aria-label": "选择关联文章" } });
+    target.createEl("option", { value: "", text: "卡片上点「关联」时挂到这篇…" });
+    for (const file of this.app.vault.getMarkdownFiles().sort((a, b) => a.path.localeCompare(b.path))) target.createEl("option", { value: file.path, text: file.path });
+    target.value = this.targetFile() ? this.candidateTargetPath : "";
+    target.onchange = () => { this.candidateTargetPath = target.value; this.render(); };
   }
 
   private renderCards(): void {
     const cardsEl = this.cardsEl;
     if (!cardsEl) return;
     cardsEl.empty();
-    this.topicCountEl?.setText(`${this.plugin.data.topics.length} 条`);
+    this.topicCountEl?.setText(`${this.plugin.data.topics.length}`);
     const visible = this.visibleTopics();
     if (!visible.length) {
       const empty = cardsEl.createDiv({ cls: "oa-topic-empty" });
@@ -139,95 +126,73 @@ export class TopicLibraryView extends ItemView {
       return;
     }
     const cards = cardsEl.createDiv({ cls: "oa-topic-card-groups" });
-    if (this.ratingSort === "stars") {
-      cards.createEl("h3", { cls: "oa-topic-group-title", text: "按星级" });
-      const grid = cards.createDiv({ cls: "oa-topic-card-grid" });
-      for (const topic of visible) this.renderTopicCard(grid, topic);
-      return;
-    }
-    for (const group of groupTopicsByCreatedAt(visible)) {
-      cards.createEl("h3", { cls: "oa-topic-group-title", text: group.label });
-      const grid = cards.createDiv({ cls: "oa-topic-card-grid" });
-      for (const topic of group.topics) this.renderTopicCard(grid, topic);
-    }
+    const group = (label: string, topics: TopicIdea[]): void => {
+      const title = cards.createDiv({ cls: "oa-topic-group-title wx-tlib-group" });
+      title.createSpan({ text: label });
+      title.createSpan({ cls: "wx-tlib-group-count", text: `${topics.length}` });
+      const grid = cards.createDiv({ cls: "oa-topic-card-grid wx-tlib-grid" });
+      for (const topic of topics) this.renderTopicCard(grid, topic);
+    };
+    for (const item of groupTopicsByCreatedAt(visible)) group(item.label, item.topics);
   }
 
   private visibleTopics(): TopicIdea[] {
     const needle = this.searchDraft.trim().toLocaleLowerCase();
-    const filtered = visibleTopicsForRatingFilter(this.plugin.data.topics, this.ratingFilter);
-    const matched = !needle ? filtered : filtered.filter(topic => `${topic.title}\n${this.sourceLabel(topic)}`.toLocaleLowerCase().includes(needle));
-    return orderTopicsForRatingSort(matched, this.ratingSort);
+    return this.plugin.data.topics.filter(topic => {
+      if (this.decisionFilter !== "all" && topic.decision?.value !== this.decisionFilter) return false;
+      return !needle || `${topic.title}\n${this.sourceLabel(topic)}\n${topic.articleNotePath ?? ""}`.toLocaleLowerCase().includes(needle);
+    });
   }
 
   private renderTopicCard(grid: HTMLElement, topic: TopicIdea): void {
-    const card = grid.createDiv({ cls: "oa-topic-card" });
+    const card = grid.createDiv({ cls: "oa-topic-card wx-tcard" });
     card.toggleClass("is-focused", topic.id === this.focusedTopicId);
-    card.createEl("strong", { text: topic.title });
-    card.createEl("small", { text: this.sourceLabel(topic) });
-    card.createEl("time", { text: new Date(topic.createdAt).toLocaleString() });
-    const rating = card.createEl("button", { cls: "oa-topic-rating", text: topic.rating ? `${"★".repeat(topic.rating.stars)}${"☆".repeat(5 - topic.rating.stars)}${topic.ratingStale ? " · 待更新" : ""}` : "未评级", attr: { type: "button", "aria-expanded": "false", "aria-label": topic.rating ? `选题评级 ${topic.rating.stars} 星，展开明细` : "未评级，展开说明" } });
-    rating.onclick = () => {
-      const existing = card.querySelector<HTMLElement>(".oa-topic-rating-detail");
-      if (existing) { existing.remove(); rating.removeAttribute("aria-controls"); rating.setAttribute("aria-expanded", "false"); return; }
-      rating.setAttribute("aria-expanded", "true");
-      const detail = card.createDiv({ cls: "oa-topic-rating-detail" });
-      detail.id = `writex-topic-rating-${topic.id}`;
-      rating.setAttribute("aria-controls", detail.id);
-      if (!topic.rating) detail.createEl("p", { text: "尚未分析。请先选择并保存账号定位，再点击“分析评级”。" });
-      else {
-        detail.createEl("strong", { text: "AI 评级" });
-        detail.createEl("p", { text: topic.rating.detail });
-        if (topic.rating.suggestion) detail.createEl("p", { text: `建议：${topic.rating.suggestion}` });
-        detail.createEl("small", { text: `${new Date(topic.rating.analyzedAt).toLocaleString()} · ${topic.rating.agent} · ${topic.rating.model} · 定位 ${topic.rating.profileHash.slice(0, 8)}${topic.ratingStale ? " · 旧评级待更新" : ""}` });
-      }
-      if (topic.decision) {
-        detail.createEl("strong", { text: "你的决定" });
-        detail.createEl("p", { text: `${decisionLabel(topic.decision.value)}${topic.decision.reason ? `：${topic.decision.reason}` : ""}` });
-        if (topic.decision.correction) detail.createEl("p", { text: `你对 AI 评级的补充：${topic.decision.correction}` });
-      }
-    };
-    const actions = card.createDiv({ cls: "oa-topic-card-actions" });
-    const analyze = actions.createEl("button", { text: topic.rating ? "重新评级" : "分析评级", attr: { type: "button" } });
-    analyze.onclick = async () => {
-      const profile = this.plugin.data.topicPositioningProfile;
-      const file = profile && this.app.vault.getAbstractFileByPath(profile.path);
-      if (!(file instanceof TFile)) { new Notice("请先选择并保存账号定位 Markdown。"); return; }
-      analyze.disabled = true;
-      try { await this.plugin.analyzeTopic(topic.id, await this.app.vault.read(file)); this.render(); }
-      catch (error) { new Notice(errorMessage(error)); }
-      finally { analyze.disabled = false; }
-    };
+    const top = card.createDiv({ cls: "wx-tcard-top" });
     const article = topic.articleNotePath ? this.app.vault.getAbstractFileByPath(topic.articleNotePath) : null;
-    const write = actions.createEl("button", { text: article instanceof TFile ? "继续写作" : "新建文章", attr: { type: "button" } });
+    if (topic.decision) {
+      top.createSpan({ cls: `wx-tcard-badge is-${topic.decision.value}`, text: decisionLabel(topic.decision.value) });
+    }
+    const published = topic.status === "done" || Boolean(topic.articleNotePath && this.plugin.isPublished(topic.articleNotePath));
+    top.createSpan({ cls: "wx-tcard-badge is-writing", text: published ? "已发布" : article instanceof TFile ? "在写" : "待写" });
+    card.createDiv({ cls: "wx-tcard-title", text: topic.title });
+    const meta = card.createDiv({ cls: "wx-tcard-meta" });
+    meta.createSpan({ cls: "wx-tcard-source", text: this.sourceLabel(topic) });
+    const created = new Date(topic.createdAt);
+    meta.createEl("time", { text: `${created.getMonth() + 1}/${created.getDate()}`, attr: { title: created.toLocaleString() } });
+    const actions = card.createDiv({ cls: "oa-topic-card-actions wx-tcard-actions" });
+    const write = actions.createEl("button", { cls: "wx-sbtn is-primary", text: article instanceof TFile ? "继续" : "开写", attr: { type: "button", title: article instanceof TFile ? "继续写作" : "新建文章" } });
     write.onclick = async () => {
       const targetPath = article instanceof TFile ? "" : this.plugin.getTopicArticleTargetPath(topic.id);
-      if (!(article instanceof TFile) && !window.confirm(`将创建：${targetPath}\n\n按 Obsidian 的新建笔记位置规则创建空白文章，然后打开 WriteX Chat。继续吗？`)) return;
+      if (!(article instanceof TFile) && !window.confirm(`将创建：${targetPath}\n\n在 Obsidian 打开新建的 Markdown 笔记。继续吗？`)) return;
       write.disabled = true;
       try {
         const file = article instanceof TFile ? article : await this.plugin.createTopicArticle(topic.id, targetPath);
-        const sent = await this.plugin.continueTopicToChat(topic.id, file.path);
-        if (!sent) new Notice("Chat 输入框已有内容，请先发送或清空；选题未被覆盖。 ");
+        const open = this.plugin.findMarkdownView(file.path);
+        if (open) await this.app.workspace.revealLeaf(open.leaf);
+        else await this.app.workspace.getLeaf("tab").openFile(file);
+        this.renderCards();
       } catch (error) { new Notice(errorMessage(error)); }
       finally { write.disabled = false; }
     };
-    const link = actions.createEl("button", { text: "关联已有文章", attr: { type: "button" } });
+    const link = actions.createEl("button", { cls: "wx-sbtn", text: "关联", attr: { type: "button", title: "关联已有文章" } });
     link.onclick = async () => {
       const target = this.targetFile();
-      if (!target) { new Notice("请先在“关联已有文章”选择一篇 Markdown 文章。 "); return; }
+      if (!target) { new Notice("请选择要关联的文章。"); this.settingsOpen = true; this.render(); return; }
       link.disabled = true;
       try { await this.plugin.associateTopicArticle(topic.id, target.path); this.render(); }
       catch (error) { new Notice(errorMessage(error)); }
       finally { link.disabled = false; }
     };
-    const more = actions.createEl("button", { text: "···", attr: { type: "button", "aria-label": `更多操作：${topic.title}` } });
+    const more = actions.createEl("button", { cls: "wx-sbtn is-icon", attr: { type: "button", "aria-label": `更多操作：${topic.title}`, title: "更多" } });
+    setIcon(more, "more-horizontal");
     more.onclick = event => { event.stopPropagation(); this.openTopicMenu(event, topic); };
     if (shouldScrollFocusedTopic(topic.id, this.focusedTopicId)) window.setTimeout(() => card.scrollIntoView({ block: "nearest" }), 0);
   }
 
   private sourceLabel(topic: TopicIdea): string {
-    if (!topic.sourceNotePath) return topic.sourceKind === "chat" ? "来自 Chat" : "手动记录";
+    if (!topic.sourceNotePath) return topic.sourceKind === "chat" ? "历史记录" : "手动记录";
     const file = this.app.vault.getAbstractFileByPath(topic.sourceNotePath);
-    return file instanceof TFile ? (topic.sourceKind === "chat" ? `来自 Chat · ${file.basename}` : `来自 ${file.basename}`) : "来源已移动或删除";
+    return file instanceof TFile ? (topic.sourceKind === "chat" ? `历史记录 · ${file.basename}` : `来自 ${file.basename}`) : "来源已移动或删除";
   }
 
   private targetFile(): TFile | null {
@@ -252,7 +217,7 @@ export class TopicLibraryView extends ItemView {
     const source = topic.sourceNotePath ? this.app.vault.getAbstractFileByPath(topic.sourceNotePath) : null;
     const menu = new Menu();
     menu.addItem(item => item.setTitle("改标题").setIcon("pencil").onClick(() => this.editTitle(topic)));
-    menu.addItem(item => item.setTitle("记录决定／人工纠偏").setIcon("message-square-text").onClick(() => this.editDecision(topic)));
+    menu.addItem(item => item.setTitle("记录决定").setIcon("message-square-text").onClick(() => this.editDecision(topic)));
     if (source instanceof TFile) menu.addItem(item => item.setTitle("打开来源").setIcon("file-text").onClick(() => void this.plugin.openTopicSource(topic.id).catch(error => new Notice(errorMessage(error)))));
     menu.addSeparator();
     menu.addItem(item => item.setTitle("删除").setIcon("trash-2").onClick(() => new TopicDeleteConfirmModal(this.app, topic.title, async () => {
@@ -278,7 +243,7 @@ class TopicDeleteConfirmModal extends Modal {
   constructor(app: import("obsidian").App, private readonly title: string, private readonly confirm: () => Promise<void>) { super(app); }
   override onOpen(): void {
     this.setTitle("删除选题？");
-    this.contentEl.createEl("p", { text: `“${this.title}”将从本地选题库删除，原 Chat 回答、来源笔记和正文不会受影响。` });
+    this.contentEl.createEl("p", { text: `“${this.title}”将从本地选题库删除，保留来源笔记和文章正文。` });
     const actions = this.contentEl.createDiv({ cls: "oa-topic-delete-actions" });
     actions.createEl("button", { text: "取消", attr: { type: "button" } }).onclick = () => this.close();
     const remove = actions.createEl("button", { cls: "mod-warning", text: "删除", attr: { type: "button" } });
@@ -313,13 +278,13 @@ class TopicDecisionModal extends Modal {
   override onOpen(): void {
     this.modalEl.addClass("oa-topic-decision-modal");
     this.setTitle("记录你的决定");
-    this.contentEl.createEl("p", { text: "你的决定会与 AI 评级分开保存；后续评级只把它当作有限参考。" });
+    this.contentEl.createEl("p", { text: "标记为「放弃」的选题从侧栏隐藏，选题库保留记录。" });
     const decision = this.contentEl.createEl("select", { attr: { "aria-label": "选题决定" } });
     ([['adopt', '采用'], ['defer', '暂缓'], ['dismiss', '放弃']] as const).forEach(([value, text]) => decision.createEl("option", { value, text }));
     decision.value = this.topic.decision?.value ?? "adopt";
     const reason = this.contentEl.createEl("textarea", { attr: { rows: "3", maxlength: "500", placeholder: "理由（可选）", "aria-label": "决定理由" } });
     reason.value = this.topic.decision?.reason ?? "";
-    const correction = this.contentEl.createEl("textarea", { attr: { rows: "3", maxlength: "500", placeholder: "你对 AI 评级的补充（可选）", "aria-label": "对 AI 评级的补充" } });
+    const correction = this.contentEl.createEl("textarea", { attr: { rows: "3", maxlength: "500", placeholder: "补充说明（可选）", "aria-label": "补充说明" } });
     correction.value = this.topic.decision?.correction ?? "";
     const actions = this.contentEl.createDiv({ cls: "oa-topic-delete-actions" });
     actions.createEl("button", { text: "取消", attr: { type: "button" } }).onclick = () => this.close();

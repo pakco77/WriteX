@@ -151,7 +151,14 @@ export const THEME_USAGE_GUIDE_SPECS: readonly ThemeUsageGuideSpec[] = [
  * 单个条目渲染失败不中断整体，该条目 demo 为空串由 UI 标注。
  */
 export function renderThemeUsageGuide(theme: WriteXThemePackage): ThemeUsageGuideEntry[] {
-  return THEME_USAGE_GUIDE_SPECS.map(spec => {
+  const specs = [...THEME_USAGE_GUIDE_SPECS];
+  if (theme.mapping.highlight) specs.push({
+    id: "highlight", label: "标记关键词", syntax: "==关键词==", markdown: "用 ==请求去重== 标出本段概念；参数名用 `request_id`。",
+  });
+  if (theme.mapping.underline) specs.push({
+    id: "underline", label: "术语下划线", syntax: "<u>关键词</u>", markdown: "从<u>计时起点</u>到首个词元抵达，这段时间以毫秒计。",
+  });
+  return specs.map(spec => {
     let html = "";
     try {
       html = renderTheme(spec.markdown, theme).html;

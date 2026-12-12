@@ -1,3 +1,5 @@
+import { isBlockStyle, type BlockStyle } from "./blockStyle.ts";
+
 export interface CursorPosition {
   line: number;
   ch: number;
@@ -261,7 +263,79 @@ export function canRegenerateImage<T extends Pick<ImageAsset, "source" | "prompt
   return asset.source === "generated" && Boolean(asset.prompt?.trim());
 }
 
+export type ArticleStructure = "情绪弧线" | "七段式递进" | "漏斗式教程" | "剥洋葱";
+
+export interface ArticleMaterial {
+  id: string;
+  question: string;
+  answer: string;
+  sectionId?: string;
+  source: "opening" | "journalist" | "paste" | "body";
+  createdAt: number;
+}
+
+export interface ArticleSection {
+  id: string;
+  title: string;
+  job: string;
+  role: string;
+  plan: number;
+}
+
+export interface ArticleCheckSection {
+  id: string;
+  actual: number | null;
+  issues: string[];
+  image?: { what: string; why: string };
+}
+
+export interface ArticleCheck {
+  checkedAt: number;
+  bodyHash: string;
+  agent: ChatAgentId;
+  model: string;
+  sections: ArticleCheckSection[];
+  golds: Array<{ text: string; sectionId: string }>;
+  titles: string[];
+  digest: string;
+  lands?: string[];
+  thesis?: string;
+  // v0.9.2 金句是按骨架逐节找的（golds 的 sectionId 对应当前骨架）。
+  skeletonGolds?: boolean;
+}
+
+export interface ArticleState {
+  thesis: string;
+  structure: ArticleStructure;
+  sections: ArticleSection[];
+  materials: ArticleMaterial[];
+  check?: ArticleCheck;
+  title?: string;
+  coverSource?: string;
+  coverOverlay?: boolean;
+  // v0.9 写作对话里的「骨架」开关（默认关）：开着时每轮对话都带上骨架。
+  skeletonOn?: boolean;
+  pendingOpening?: { stage: number; question: string; why: string };
+  titleCandidates?: string[];
+  updatedAt: number;
+}
+
+export interface StyleKitRecord {
+  id: string;
+  name: string;
+  prompt: string;
+  refs: string[];
+}
+
+export interface DeliveryLogEntry {
+  notePath: string;
+  at: number;
+  kind: "sync" | "copy" | "published";
+  chars?: number;
+}
+
 export interface NoteState {
+  article?: ArticleState;
   messages: ChatMessage[];
   assets: ImageAsset[];
   codexThreadId?: string;
@@ -272,6 +346,9 @@ export interface NoteState {
   previewMode?: "live" | "skill";
   skillRender?: SkillRenderResult;
   themeId?: string;
+  articleLayout?: "source" | "auto";
+  layoutPalette?: string;
+  blockStyles?: Record<string, BlockStyle>;
   writingStyleEnabled?: boolean;
 }
 
@@ -283,14 +360,26 @@ export interface AgentSettings {
   codexWebSearchEnabled: boolean;
   claudePath: string;
   claudeModel: string;
+  claudeEffort: "" | "low" | "medium" | "high" | "xhigh" | "max" | "ultracode";
   workbuddyPath: string;
   workbuddyModel: string;
+  workbuddyEffort: "" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+  defaultArticleStructure: "" | ArticleStructure;
+  // 飞机稿用的写作技能（SKILL.md 路径）；空 = 自动找 khazix-writer。
+  draftSkillPath: string;
+  showEmotionBand: boolean;
+  showThesisLands: boolean;
   topicAnalysisAgent: ChatAgentId;
   topicAnalysisModel: string;
   maxContextChars: number;
   imageModel: string;
   imageSize: ImageSize;
   hasImageApiKey: boolean;
+  // 写作 API（可选）：作者自己的 Claude 兼容中转；只在 writingProvider 为 "api" 时用于写作面板。
+  writingProvider: "agent" | "api";
+  writingApiBaseUrl: string;
+  writingApiModel: string;
+  hasWritingApiKey: boolean;
   syncRoute: SyncRoute;
   relayUrl: string;
   defaultWeChatAuthor: string;
@@ -314,6 +403,15 @@ export interface PersistedData {
   topicPositioningProfile?: TopicPositioningProfile;
   discoveredAgentModels?: Partial<Record<ChatAgentId, DiscoveredAgentModels>>;
   themePalettes?: Record<string, string>;
+  layoutPresets?: Array<{ name: string; themeId: string; paletteId: string; mode: "source" | "auto" }>;
+  weeklyGoal?: number;
+  deliveryLog?: DeliveryLogEntry[];
+  deliveredArticles?: Record<string, { chars: number; firstAt: number; lastAt: number }>;
+  // v0.8：只记真正发表过的文章（点「已发布」或已归进「已发布」文件夹）；成长与每周目标都只看它。
+  publishedArticles?: Record<string, { chars: number; at: number }>;
+  // 风格包：固定画风提示词 + 参考图（Vault 路径），配图和封面都可以用。
+  styleKits?: StyleKitRecord[];
+  activeStyleKit?: string;
 }
 
 export interface WeChatImageCacheEntry {
@@ -340,14 +438,24 @@ export const DEFAULT_SETTINGS: AgentSettings = {
   codexWebSearchEnabled: false,
   claudePath: "",
   claudeModel: "",
+  claudeEffort: "",
   workbuddyPath: "",
   workbuddyModel: "",
+  workbuddyEffort: "",
+  defaultArticleStructure: "",
+  draftSkillPath: "",
+  showEmotionBand: true,
+  showThesisLands: true,
   topicAnalysisAgent: "codex",
   topicAnalysisModel: "",
   maxContextChars: 30000,
   imageModel: "gpt-image-2",
   imageSize: "1536x1024",
   hasImageApiKey: false,
+  writingProvider: "agent",
+  writingApiBaseUrl: "",
+  writingApiModel: "",
+  hasWritingApiKey: false,
   syncRoute: "self-hosted",
   relayUrl: "",
   defaultWeChatAuthor: "",
@@ -369,6 +477,15 @@ export function migrateSettings(value: Partial<AgentSettings> | null | undefined
   if (typeof settings.topicAnalysisModel !== "string") settings.topicAnalysisModel = "";
   if (!["", "low", "medium", "high", "xhigh", "max", "ultra"].includes(settings.codexReasoningEffort)) settings.codexReasoningEffort = "";
   if (typeof settings.codexWebSearchEnabled !== "boolean") settings.codexWebSearchEnabled = false;
+  if (!["", "low", "medium", "high", "xhigh", "max", "ultracode"].includes(settings.claudeEffort)) settings.claudeEffort = "";
+  if (!["", "minimal", "low", "medium", "high", "xhigh", "max"].includes(settings.workbuddyEffort)) settings.workbuddyEffort = "";
+  if (!["", "情绪弧线", "七段式递进", "漏斗式教程", "剥洋葱"].includes(settings.defaultArticleStructure)) settings.defaultArticleStructure = "";
+  if (typeof settings.draftSkillPath !== "string") settings.draftSkillPath = "";
+  if (settings.writingProvider !== "api") settings.writingProvider = "agent";
+  if (typeof settings.writingApiBaseUrl !== "string") settings.writingApiBaseUrl = "";
+  if (typeof settings.writingApiModel !== "string") settings.writingApiModel = "";
+  if (typeof settings.showEmotionBand !== "boolean") settings.showEmotionBand = true;
+  if (typeof settings.showThesisLands !== "boolean") settings.showThesisLands = true;
   if (!["1024x1024", "1536x1024", "1024x1536"].includes(settings.imageSize)) settings.imageSize = DEFAULT_SETTINGS.imageSize;
   if (!["self-hosted", "write-cloud"].includes(settings.syncRoute)) settings.syncRoute = "self-hosted";
   if (typeof settings.cloudUrl !== "string" || !settings.cloudUrl.trim()) settings.cloudUrl = DEFAULT_SETTINGS.cloudUrl;
@@ -450,6 +567,44 @@ function migrateTopicDecision(value: unknown): TopicDecision | undefined {
   };
 }
 
+const STRUCTURES: ArticleStructure[] = ["情绪弧线", "七段式递进", "漏斗式教程", "剥洋葱"];
+const clampPlan = (value: number): number => Math.max(-5, Math.min(5, Math.round(value)));
+
+export function migrateArticleState(value: unknown): ArticleState | undefined {
+  if (!isRecord(value)) return undefined;
+  const sections = Array.isArray(value.sections) ? value.sections.filter(isRecord).flatMap(section => (
+    typeof section.id === "string" && typeof section.title === "string"
+      ? [{ id: section.id, title: section.title, job: typeof section.job === "string" ? section.job : "", role: typeof section.role === "string" ? section.role : "", plan: typeof section.plan === "number" && Number.isFinite(section.plan) ? clampPlan(section.plan) : 0 }]
+      : [])) : [];
+  const materials = Array.isArray(value.materials) ? value.materials.filter(isRecord).flatMap(material => (
+    typeof material.id === "string" && typeof material.answer === "string" && material.answer.trim()
+      ? [{
+        id: material.id,
+        question: typeof material.question === "string" ? material.question : "",
+        answer: material.answer,
+        ...(typeof material.sectionId === "string" && material.sectionId ? { sectionId: material.sectionId } : {}),
+        source: (["opening", "journalist", "paste", "body"].includes(material.source as string) ? material.source : "journalist") as ArticleMaterial["source"],
+        createdAt: typeof material.createdAt === "number" ? material.createdAt : 0,
+      }]
+      : [])) : [];
+  return {
+    thesis: typeof value.thesis === "string" ? value.thesis : "",
+    structure: STRUCTURES.includes(value.structure as ArticleStructure) ? value.structure as ArticleStructure : "情绪弧线",
+    sections,
+    materials,
+    ...(isRecord(value.check) && Array.isArray(value.check.sections) ? { check: value.check as unknown as ArticleCheck } : {}),
+    ...(typeof value.title === "string" && value.title.trim() ? { title: value.title.trim().slice(0, 64) } : {}),
+    ...(typeof value.coverSource === "string" && value.coverSource ? { coverSource: value.coverSource } : {}),
+    ...(typeof value.coverOverlay === "boolean" ? { coverOverlay: value.coverOverlay } : {}),
+    ...(typeof value.skeletonOn === "boolean" ? { skeletonOn: value.skeletonOn } : {}),
+    ...(isRecord(value.pendingOpening) && typeof value.pendingOpening.question === "string" && typeof value.pendingOpening.stage === "number"
+      ? { pendingOpening: { stage: value.pendingOpening.stage, question: value.pendingOpening.question, why: typeof value.pendingOpening.why === "string" ? value.pendingOpening.why : "" } }
+      : {}),
+    ...(Array.isArray(value.titleCandidates) ? { titleCandidates: value.titleCandidates.filter((item): item is string => typeof item === "string").slice(0, 8) } : {}),
+    updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0,
+  };
+}
+
 function migrateTopic(value: Record<string, unknown>): TopicIdea {
   const { rating: rawRating, decision: rawDecision, ratingStale: rawRatingStale, ...legacy } = value;
   const rating = migrateTopicRating(rawRating);
@@ -470,7 +625,8 @@ export function migratePersistedData(value: unknown): PersistedData {
   const notes: Record<string, NoteState> = {};
   for (const [path, rawNote] of Object.entries(rawNotes)) {
     const note = isRecord(rawNote) ? rawNote : {};
-    const { writingStyleEnabled: rawWritingStyleEnabled, ...noteWithoutWritingStyleEnabled } = note;
+    const { writingStyleEnabled: rawWritingStyleEnabled, article: rawArticle, blockStyles, layoutPalette, ...legacyNote } = note;
+    const article = migrateArticleState(rawArticle);
     const legacyRender = isRecord(note.skillRender) ? note.skillRender : undefined;
     const inferredTheme = typeof note.themeId === "string" && note.themeId.trim()
       ? note.themeId
@@ -478,17 +634,36 @@ export function migratePersistedData(value: unknown): PersistedData {
         ? legacyRender.themeId
         : "default";
     notes[path] = {
-      ...noteWithoutWritingStyleEnabled,
+      ...legacyNote,
+      ...(typeof layoutPalette === "string" ? { layoutPalette } : {}),
+      ...(isRecord(blockStyles) ? { blockStyles: Object.fromEntries(Object.entries(blockStyles).filter(
+        ([key, style]) => /^b[a-f0-9]{24}$/.test(key) && isBlockStyle(style),
+      )) } : {}),
       messages: Array.isArray(note.messages) ? note.messages as ChatMessage[] : [],
       assets: Array.isArray(note.assets) ? note.assets as ImageAsset[] : [],
       themeId: inferredTheme,
       ...(typeof rawWritingStyleEnabled === "boolean" ? { writingStyleEnabled: rawWritingStyleEnabled } : {}),
+      ...(article ? { article } : {}),
     } as NoteState;
   }
   const topics = Array.isArray(source.topics)
     ? source.topics.filter(isRecord).map(migrateTopic)
     : [];
   const writingStyleProfile = migrateWritingStyleProfile(rawWritingStyleProfile);
+  const presets = source.layoutPresets;
+  delete source.layoutPresets;
+  const rawWeeklyGoal = source.weeklyGoal;
+  const rawDeliveryLog = source.deliveryLog;
+  const rawDelivered = source.deliveredArticles;
+  const rawPublished = source.publishedArticles;
+  const rawKits = source.styleKits;
+  const rawActiveKit = source.activeStyleKit;
+  delete source.publishedArticles;
+  delete source.styleKits;
+  delete source.activeStyleKit;
+  delete source.weeklyGoal;
+  delete source.deliveryLog;
+  delete source.deliveredArticles;
   const rawPositioning = isRecord(value) ? value.topicPositioningProfile : undefined;
   const topicPositioningProfile = isRecord(rawPositioning) && typeof rawPositioning.path === "string" && rawPositioning.path.trim() && typeof rawPositioning.contentHash === "string"
     ? { path: rawPositioning.path, contentHash: rawPositioning.contentHash, updatedAt: typeof rawPositioning.updatedAt === "number" ? rawPositioning.updatedAt : 0 }
@@ -514,6 +689,25 @@ export function migratePersistedData(value: unknown): PersistedData {
     ...(writingStyleProfile ? { writingStyleProfile } : {}),
     ...(topicPositioningProfile ? { topicPositioningProfile } : {}),
     ...(Object.keys(discoveredAgentModels).length ? { discoveredAgentModels } : {}),
+    ...(Array.isArray(presets) ? { layoutPresets: presets.filter(isRecord).flatMap(preset =>
+      typeof preset.name === "string" && preset.name.trim() && typeof preset.themeId === "string" && preset.themeId
+        && typeof preset.paletteId === "string" && (preset.mode === "source" || preset.mode === "auto")
+        ? [{ name: preset.name, themeId: preset.themeId, paletteId: preset.paletteId, mode: preset.mode }]
+        : []) } : {}),
+    ...(typeof rawWeeklyGoal === "number" && Number.isFinite(rawWeeklyGoal) ? { weeklyGoal: Math.max(1, Math.min(7, Math.round(rawWeeklyGoal))) } : {}),
+    ...(Array.isArray(rawDeliveryLog) ? { deliveryLog: rawDeliveryLog.filter(isRecord).flatMap(entry => (
+      typeof entry.notePath === "string" && typeof entry.at === "number" && (entry.kind === "sync" || entry.kind === "copy" || entry.kind === "published")
+        ? [{ notePath: entry.notePath, at: entry.at, kind: entry.kind, ...(typeof entry.chars === "number" ? { chars: entry.chars } : {}) } as DeliveryLogEntry]
+        : [])).slice(-400) } : {}),
+    ...(isRecord(rawDelivered) ? { deliveredArticles: Object.fromEntries(Object.entries(rawDelivered).flatMap(([path, item]) => (
+      isRecord(item) && typeof item.chars === "number" ? [[path, { chars: Math.max(0, Math.round(item.chars)), firstAt: typeof item.firstAt === "number" ? item.firstAt : 0, lastAt: typeof item.lastAt === "number" ? item.lastAt : 0 }]] : []))) } : {}),
+    ...(isRecord(rawPublished) ? { publishedArticles: Object.fromEntries(Object.entries(rawPublished).flatMap(([path, item]) => (
+      isRecord(item) && typeof item.chars === "number" && typeof item.at === "number" ? [[path, { chars: Math.max(0, Math.round(item.chars)), at: item.at }]] : []))) } : {}),
+    ...(Array.isArray(rawKits) ? { styleKits: rawKits.filter(isRecord).flatMap(kit => (
+      typeof kit.id === "string" && kit.id && typeof kit.name === "string"
+        ? [{ id: kit.id, name: kit.name.slice(0, 40), prompt: typeof kit.prompt === "string" ? kit.prompt.slice(0, 2000) : "", refs: Array.isArray(kit.refs) ? kit.refs.filter((ref): ref is string => typeof ref === "string").slice(0, 4) : [] }]
+        : [])).slice(0, 20) } : {}),
+    ...(typeof rawActiveKit === "string" ? { activeStyleKit: rawActiveKit } : {}),
   };
 }
 

@@ -1,3 +1,6 @@
+import { prepareBlockStyles } from "./blockStyle.ts";
+import { planBodyFormatting, type BodyFormattingPlan } from "./proseFormatting.ts";
+import { inferArticleLayout, type ArticleLayoutOptions } from "./articleLayout.ts";
 import { createHash } from "node:crypto";
 import { BUILTIN_THEMES } from "./themeBuiltins.ts";
 import type { ThemeCatalogEntry } from "./themeCatalog.ts";
@@ -30,6 +33,7 @@ export interface ThemeListItem extends ThemeCatalogEntry {
 export interface ThemeServiceRenderResult extends ThemeRenderResult {
   themeName: string;
   themeHash: string;
+  layoutSignature: string;
 }
 
 export interface ThemeServiceOptions {
@@ -81,7 +85,8 @@ export class ThemeService {
   private readonly palettePreferences?: ThemeServiceOptions["palettePreferences"];
   private readonly loaded = new Map<string, LoadedTheme>();
   private readonly unavailable = new Map<string, string>();
-  private readonly parseCache = new Map<string, ThemeMarkdownNode[]>();
+  private lastBodyPlan?: { source: string; plan: BodyFormattingPlan };
+  private readonly parseCache = new Map<string, { raw: ThemeMarkdownNode[]; inferred?: { title: string; nodes: ThemeMarkdownNode[] } }>();
   private readonly listeners = new Set<() => void>();
   private readonly starterAttempts = new Set<string>();
 
@@ -99,12 +104,7 @@ export class ThemeService {
     await this.store.initialize();
     this.loaded.clear();
     this.unavailable.clear();
-    for (const theme of Object.values(BUILTIN_THEMES)) {
-      this.loaded.set(theme.manifest.id, {
-        theme,
-        hash: hashBytes(JSON.stringify(theme)),
-      });
-    }
+    for (const id of Object.keys(BUILTIN_THEMES)) this.restoreBuiltin(id);
     for (const record of this.store.list()) await this.refreshRecord(record.id);
     this.notify();
   }
@@ -143,9 +143,9 @@ export class ThemeService {
     return items;
   }
 
-  getTheme(id: string): WriteXThemePackage {
+  getTheme(id: string, paletteId?: string): WriteXThemePackage {
     const loaded = this.loaded.get(id);
-    if (loaded) return resolveThemePalette(loaded.theme, this.palettePreferences?.get(id));
+    if (loaded) return resolveThemePalette(loaded.theme, paletteId ?? this.palettePreferences?.get(id));
     throw new ThemeUnavailableError(id, this.unavailable.get(id));
   }
 
@@ -175,27 +175,47 @@ export class ThemeService {
     this.notify();
   }
 
+  bodyFormatting(source: string): BodyFormattingPlan {
+    if (this.lastBodyPlan?.source !== source) this.lastBodyPlan = { source, plan: planBodyFormatting(source) };
+    return this.lastBodyPlan.plan;
+  }
+
   render(
     markdown: string,
     id: string,
     resolveImage?: (source: string) => string,
+    layout?: ArticleLayoutOptions,
   ): ThemeServiceRenderResult {
     const loaded = this.loaded.get(id);
     if (!loaded) throw new ThemeUnavailableError(id, this.unavailable.get(id));
-    const theme = resolveThemePalette(loaded.theme, this.palettePreferences?.get(id));
+    const paletteId = layout?.paletteId ?? this.palettePreferences?.get(id);
+    const theme = resolveThemePalette(loaded.theme, paletteId);
     const contentHash = hashBytes(markdown);
-    let nodes = this.parseCache.get(contentHash);
-    if (!nodes) {
-      nodes = this.parseMarkdown(markdown);
-      this.parseCache.set(contentHash, nodes);
-      if (this.parseCache.size > 20) this.parseCache.delete(this.parseCache.keys().next().value as string);
-    } else {
-      this.parseCache.delete(contentHash);
-      this.parseCache.set(contentHash, nodes);
+    let entry = this.parseCache.get(contentHash);
+    if (!entry) entry = { raw: this.parseMarkdown(markdown) };
+    this.parseCache.delete(contentHash);
+    this.parseCache.set(contentHash, entry);
+    if (this.parseCache.size > 20) this.parseCache.delete(this.parseCache.keys().next().value as string);
+    const frontmatter = extractThemeFrontmatter(markdown);
+    let nodes = entry.raw;
+    if (layout?.mode === "auto") {
+      const title = frontmatter.title || layout.title;
+      if (entry.inferred?.title !== title) {
+        const plan = this.bodyFormatting(markdown);
+        const formatted = plan.edits.length ? this.parseMarkdown(plan.markdown) : entry.raw;
+        entry.inferred = { title, nodes: inferArticleLayout(formatted, layout.title, frontmatter.title) };
+      }
+      nodes = entry.inferred.nodes;
     }
-    const result = renderParsedTheme(nodes, theme, resolveImage, extractThemeFrontmatter(markdown));
+    const { nodes: styled, targets, layoutSignature } = prepareBlockStyles(nodes, hashBytes, {
+      blockStyles: layout?.blockStyles,
+      interactive: layout?.interactive,
+      paletteId: theme === loaded.theme ? undefined : paletteId,
+    });
+    const result = renderParsedTheme(styled, theme, resolveImage, frontmatter, layout?.mode === "auto", targets, layout?.interactive);
     return {
       ...result,
+      layoutSignature,
       themeName: theme.manifest.name,
       themeHash: loaded.hash,
     };
@@ -219,6 +239,7 @@ export class ThemeService {
   }
 
   async export(id: string): Promise<{ fileName: string; bytes: Uint8Array }> {
+    if (this.store.list().some(record => record.id === id)) return this.store.export(id);
     const builtin = BUILTIN_THEMES[id as keyof typeof BUILTIN_THEMES];
     if (builtin) {
       return {
@@ -237,17 +258,22 @@ export class ThemeService {
 
   async rename(id: string, newId: string, newName: string): Promise<void> {
     const record = await this.store.rename(id, newId, newName);
-    this.loaded.delete(id);
-    this.unavailable.delete(id);
+    this.restoreBuiltin(id);
     await this.refreshRecord(record.id);
     this.notify();
   }
 
   async delete(id: string): Promise<void> {
     await this.store.delete(id);
-    this.loaded.delete(id);
-    this.unavailable.delete(id);
+    this.restoreBuiltin(id);
     this.notify();
+  }
+
+  private restoreBuiltin(id: string): void {
+    this.unavailable.delete(id);
+    const theme = Object.hasOwn(BUILTIN_THEMES, id) && BUILTIN_THEMES[id];
+    if (theme) this.loaded.set(id, { theme, hash: hashBytes(JSON.stringify(theme)) });
+    else this.loaded.delete(id);
   }
 
   bootstrapStarterThemes(): void {
@@ -260,7 +286,23 @@ export class ThemeService {
 
   private catalogItem(entry: ThemeCatalogEntry): ThemeListItem {
     const loaded = this.loaded.get(entry.id);
-    const record = loaded?.record;
+    // 升级前导入的同 ID 主题属于用户；标题、作者、版本、失败状态跟随本地记录。
+    const record = loaded?.record ?? (this.unavailable.has(entry.id) ? this.store.list().find(r => r.id === entry.id) : undefined);
+    if (record && entry.delivery === "builtin") {
+      return {
+        ...entry,
+        name: loaded?.theme.manifest.name ?? record.id,
+        author: record.author,
+        version: record.version,
+        license: record.license,
+        sourceUrl: record.sourceUrl,
+        minWriteXVersion: loaded?.theme.manifest.minWriteXVersion ?? entry.minWriteXVersion,
+        installedVersion: record.version,
+        sourceType: record.sourceType,
+        status: loaded ? "installed" : "failed",
+        error: this.unavailable.get(record.id),
+      };
+    }
     const task = this.installer.getTask(entry.id);
     let status: ThemeAvailabilityStatus;
     if (entry.delivery === "builtin") status = "builtin";

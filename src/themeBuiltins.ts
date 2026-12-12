@@ -1,3 +1,10 @@
+import terracotta from "./editorial/jiamu-terracotta-tech.writex-theme.json" with { type: "json" };
+import smartisan from "./editorial/neurapress-smartisan.writex-theme.json" with { type: "json" };
+import benchManual from "./editorial/bench-manual.writex-theme.json" with { type: "json" };
+import contactPrint from "./editorial/contact-print.writex-theme.json" with { type: "json" };
+import letterpressWeekly from "./editorial/letterpress-weekly.writex-theme.json" with { type: "json" };
+import morningBrief from "./editorial/morning-brief.writex-theme.json" with { type: "json" };
+import oralHistory from "./editorial/oral-history.writex-theme.json" with { type: "json" };
 import type { WriteXThemePackage } from "./themeSchema.ts";
 
 export const DEFAULT_THEME_ID = "default";
@@ -15,6 +22,10 @@ const commonMapping: WriteXThemePackage["mapping"] = {
   emphasis: "emphasis",
   delete: "delete",
   blockquote: "blockquote",
+  quoteCard: "blockquote",
+  calloutNote: "calloutNote",
+  calloutTip: "calloutTip",
+  calloutWarning: "calloutWarning",
   unorderedList: "unorderedList",
   orderedList: "orderedList",
   listItem: "listItem",
@@ -31,6 +42,20 @@ const commonMapping: WriteXThemePackage["mapping"] = {
   tableHeaderCell: "tableHeaderCell",
   tableCell: "tableCell",
 };
+
+// Obsidian 的提示框属于正文；基础模板不用扩展包也能呈现标题和内容。
+function basicCallouts(accent: string, wash: string) {
+  const box = (line: string, background: string) => ({
+    template: '<section style="margin:16px 8px;padding:8px 12px;border-left:3px solid ' + line +
+      ';background:' + background + '"><p style="margin:0 0 4px;font-size:12px;font-weight:700;color:' +
+      line + '">{{title}}</p>{{children}}</section>',
+  });
+  return {
+    calloutTip: box(accent, wash),
+    calloutNote: box("#536372", "#F3F5F7"),
+    calloutWarning: box("#945C10", "#FFFAE9"),
+  };
+}
 
 const defaultTheme: WriteXThemePackage = {
   schemaVersion: 1,
@@ -50,6 +75,7 @@ const defaultTheme: WriteXThemePackage = {
     muted: "#66736b",
   },
   components: {
+    ...basicCallouts("#26704A", "#F0F8F3"),
     document: { template: '<section style="box-sizing:border-box; color:#222222; background:#ffffff; font-family:-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif; font-size:15px; line-height:1.75; word-break:break-word">{{children}}</section>' },
     paragraph: { template: '<p style="margin:8px 8px 16px; color:#37433b; font-size:15px; line-height:1.75; text-align:left">{{children}}</p>' },
     heading1: { template: '<h1 style="margin:28px 8px 20px; color:#17231b; font-size:24px; line-height:1.35; font-weight:700; text-align:left">{{children}}</h1>' },
@@ -98,6 +124,7 @@ const xiaoheiTheme: WriteXThemePackage = {
     "heading-background": "rgb(25, 26, 36)",
   },
   components: {
+    ...basicCallouts("#282C33", "#F5F5F5"),
     document: { template: '<section style="box-sizing:border-box; color:rgb(89, 89, 89); background:rgb(255, 255, 255); font-family:-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif; font-size:15px; line-height:1.75; word-break:break-word">{{children}}</section>' },
     paragraph: { template: '<p style="margin:8px 12px 16px; color:rgb(89, 89, 89); font-size:15px; line-height:1.75; font-weight:400; text-align:left; text-indent:0">{{children}}</p>' },
     heading1: { template: '<h1 style="margin:28px 12px 20px; color:rgb(0, 0, 0); font-size:22px; line-height:1.5; font-weight:700; text-align:left">{{children}}</h1>' },
@@ -140,6 +167,7 @@ const compactTheme: WriteXThemePackage = {
   },
   tokens: {},
   components: {
+    ...basicCallouts("#398269", "#EEF7F3"),
     document: { template: "<section>{{children}}</section>" },
     paragraph: { template: "<p>{{children}}</p>" },
     heading1: { template: "<h1>{{children}}</h1>" },
@@ -172,6 +200,14 @@ export const BUILTIN_THEMES: Readonly<Record<string, WriteXThemePackage>> = Obje
   default: defaultTheme,
   xiaohei: xiaoheiTheme,
   compact: compactTheme,
+  "jiamu-terracotta-tech": terracotta as WriteXThemePackage,
+  "neurapress-smartisan": smartisan as WriteXThemePackage,
+  // WriteX 原创，供离线安装使用。
+  "bench-manual": benchManual as WriteXThemePackage,
+  "contact-print": contactPrint as WriteXThemePackage,
+  "letterpress-weekly": letterpressWeekly as WriteXThemePackage,
+  "oral-history": oralHistory as WriteXThemePackage,
+  "morning-brief": morningBrief as WriteXThemePackage,
 });
 
 export function getBuiltinTheme(id: string): WriteXThemePackage | undefined {

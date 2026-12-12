@@ -5,8 +5,8 @@ export const MAX_THEME_NESTING = 20;
 
 export type ThemeNodeKind =
   | "document" | "articleHeader" | "paragraph"
-  | "heading1" | "heading2" | "heading3" | "heading4" | "heading5" | "heading6"
-  | "strong" | "emphasis" | "delete" | "blockquote"
+  | "heading1" | "heading2" | "heading2Closing" | "heading3" | "heading4" | "heading5" | "heading6"
+  | "strong" | "emphasis" | "delete" | "highlight" | "underline" | "blockquote"
   | "unorderedList" | "orderedList" | "listItem"
   | "link" | "image" | "imageCaption"
   | "inlineCode" | "codeBlock" | "horizontalRule"
@@ -34,6 +34,12 @@ export interface WriteXThemePackage {
   };
   tokens: Record<string, string>;
   palettes?: ThemePalette[];
+  /** Opening artwork component; a Markdown image beside the title/lead takes its place. */
+  frontispiece?: string;
+  /** Lift an actual opening quote ahead of the title; never synthesize a quote from prose. */
+  openingQuote?: boolean;
+  /** Optional section index: one marker per top-level H2 to include, in reading order. */
+  contents?: { container: string; item: string; markers: string[]; placement?: "beforeHeader"; separator?: string; numberSections?: boolean };
   components: Record<string, { template: string }>;
   mapping: Partial<Record<ThemeNodeKind, string>>;
 }
@@ -49,12 +55,12 @@ const THEME_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{1,79}$/;
 const COMPONENT_ID_PATTERN = /^[a-z][a-zA-Z0-9._-]{0,79}$/;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
 const ALLOWED_PLACEHOLDERS = new Set([
-  "content", "children", "summary", "index", "language", "src", "alt", "caption", "title",
+  "content", "children", "summary", "index", "sectionCount", "language", "src", "alt", "caption", "title",
 ]);
 const THEME_NODE_KINDS = new Set<ThemeNodeKind>([
   "document", "articleHeader", "paragraph",
-  "heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
-  "strong", "emphasis", "delete", "blockquote",
+  "heading1", "heading2", "heading2Closing", "heading3", "heading4", "heading5", "heading6",
+  "strong", "emphasis", "delete", "highlight", "underline", "blockquote",
   "unorderedList", "orderedList", "listItem",
   "link", "image", "imageCaption",
   "inlineCode", "codeBlock", "horizontalRule",
@@ -89,7 +95,7 @@ export const THEME_ALLOWED_CSS_PROPERTIES = [
   "list-style-type", "margin", "margin-bottom", "margin-left", "margin-right", "margin-top", "max-height",
   "max-width", "min-height", "min-width", "opacity", "overflow", "overflow-wrap", "overflow-x", "overflow-y",
   "padding", "padding-bottom", "padding-left", "padding-right", "padding-top", "text-align", "text-decoration",
-  "text-indent", "text-transform", "vertical-align", "white-space", "width", "word-break", "word-spacing",
+  "text-indent", "text-shadow", "text-transform", "vertical-align", "white-space", "width", "word-break", "word-spacing",
 ] as const;
 const ALLOWED_CSS_PROPERTIES = new Set<string>(THEME_ALLOWED_CSS_PROPERTIES);
 
@@ -388,6 +394,26 @@ export function validateThemePackage(input: unknown): ThemeValidationResult {
         }
       }
       validateTemplate(value.template, name, errors);
+    }
+  }
+
+  if (input.openingQuote !== undefined && typeof input.openingQuote !== "boolean") errors.push("openingQuote 必须是布尔值");
+
+  if (input.frontispiece !== undefined
+    && (typeof input.frontispiece !== "string" || !componentNames.has(input.frontispiece))) {
+    errors.push("frontispiece 需要引用包内组件");
+  }
+
+  if (input.contents !== undefined) {
+    const outline = input.contents;
+    if (!isPlainObject(outline) || typeof outline.container !== "string" || !componentNames.has(outline.container)
+      || typeof outline.item !== "string" || !componentNames.has(outline.item)
+      || (outline.placement !== undefined && outline.placement !== "beforeHeader")
+      || (outline.separator !== undefined && (typeof outline.separator !== "string" || outline.separator.length > 12))
+      || (outline.numberSections !== undefined && typeof outline.numberSections !== "boolean")
+      || !Array.isArray(outline.markers) || outline.markers.length < 1 || outline.markers.length > 32
+      || !outline.markers.every(marker => typeof marker === "string" && marker.length > 0 && marker.length <= 16)) {
+      errors.push("contents 需要有效的 container、item 组件和 1–32 个序号");
     }
   }
 

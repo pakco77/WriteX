@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 1,
+  "manifest": {
+    "id": "neurapress-smartisan",
+    "name": "NeuraPress · 锤子便签",
+    "version": "1.0.0",
+    "author": "NeuraPress / tianyaxiang · WriteX 适配",
+    "license": "MIT",
+    "sourceUrl": "https://github.com/tianyaxiang/neurapress/blob/90b971697f2a2445cbcbda603b5d5a2494db39fb/src/config/wechat-templates.ts#L421-L536",
+    "description": "米色纸底，黑字章题。橙色粗体标术语，浅灰底等宽字标字段；用于实验笔记与排障记录。",
+    "minWriteXVersion": "0.9.2"
+  },
+  "tokens": {
+    "paper": "#FBF7EE",
+    "ink": "#333333",
+    "accent": "#FF6E42",
+    "wash": "#F8F9FA",
+    "muted": "#666666",
+    "rule": "#DDD9D3"
+  },
+  "palettes": [
+    {
+      "id": "deep-orange",
+      "name": "深橙",
+      "tokens": {
+        "accent": "#B34220"
+      }
+    }
+  ],
+  "components": {
+    "document": {
+      "template": "<section style=\"box-sizing:border-box;max-width:677px;margin:0 auto;padding:10px 20px;background:{{tokens.paper}};color:{{tokens.ink}};font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Hiragino Sans GB,Microsoft YaHei,sans-serif;font-size:16px;line-height:1.5;letter-spacing:0;text-align:left;word-break:normal;overflow-wrap:anywhere\">{{children}}</section>"
+    },
+    "heading1": {
+      "template": "<h1 style=\"margin:1.5em 0 1em;padding:.5em 0;color:{{tokens.ink}};font-size:24px;font-weight:700;line-height:1.5;text-align:center;overflow-wrap:anywhere\">{{children}}</h1>"
+    },
+    "articleHeader": {
+      "template": "<h1 style=\"margin:1.5em 0 1em;padding:.5em 0;color:{{tokens.ink}};font-size:24px;font-weight:700;line-height:1.5;text-align:center;overflow-wrap:anywhere\">{{children}}</h1><p style=\"margin:1.2em 0;font-size:16px;line-height:1.8;letter-spacing:.05em;text-align:justify\">{{summary}}</p>"
+    },
+    "heading2": {
+      "template": "<h2 style=\"margin:1.5em 0 1em;padding:.3em 0;color:{{tokens.ink}};font-size:20px;font-weight:700;line-height:1.5;text-align:left\">{{children}}</h2>"
+    },
+    "heading3": {
+      "template": "<h3 style=\"margin:1.2em 0 .8em;padding-left:.8em;color:{{tokens.ink}};font-size:18px;font-weight:700;line-height:1.5\">{{children}}</h3>"
+    },
+    "heading4": {
+      "template": "<h4 style=\"margin:1.2em 0 .6em;color:{{tokens.ink}};font-size:16px;font-weight:700\">{{children}}</h4>"
+    },
+    "heading5": {
+      "template": "<h5 style=\"margin:1em 0 .6em;color:{{tokens.ink}};font-size:16px;font-weight:600\">{{children}}</h5>"
+    },
+    "heading6": {
+      "template": "<h6 style=\"margin:1em 0 .6em;color:{{tokens.muted}};font-size:16px;font-weight:600\">{{children}}</h6>"
+    },
+    "paragraph": {
+      "template": "<p style=\"margin:1.2em 0;font-size:16px;line-height:1.8;letter-spacing:.05em;text-align:justify\">{{children}}</p>"
+    },
+    "strong": {
+      "template": "<strong style=\"display:inline-block;box-sizing:border-box;max-width:100%;vertical-align:baseline;overflow-wrap:anywhere;color:{{tokens.accent}};font-weight:700;letter-spacing:0\">{{children}}</strong>"
+    },
+    "highlight": {
+      "template": "<span style=\"display:inline-block;box-sizing:border-box;max-width:100%;vertical-align:baseline;overflow-wrap:anywhere\">{{content}}</span>"
+    },
+    "emphasis": {
+      "template": "<em style=\"font-style:italic;color:{{tokens.muted}}\">{{children}}</em>"
+    },
+    "delete": {
+      "template": "<span style=\"text-decoration:line-through;color:{{tokens.muted}}\">{{children}}</span>"
+    },
+    "link": {
+      "template": "<a href=\"{{src}}\" style=\"color:{{tokens.accent}};text-decoration:none;border-bottom:1px solid {{tokens.accent}}\">{{children}}</a>"
+    },
+    "inlineCode": {
+      "template": "<code style=\"display:inline-block;box-sizing:border-box;max-width:100%;vertical-align:baseline;overflow-wrap:anywhere;padding:.1em .4em;background:{{tokens.wash}};color:{{tokens.accent}};border-radius:3px;font-size:.9em;line-height:1.5;letter-spacing:0;font-family:Menlo,Monaco,Consolas,Courier New,monospace\">{{content}}</code>"
+    },
+    "codeBlock": {
+      "template": "<pre style=\"box-sizing:border-box;max-width:100%;margin:1.2em 0;padding:1em;background:{{tokens.wash}};color:{{tokens.ink}};border-radius:4px;font-size:14px;line-height:1.65;letter-spacing:0;font-family:Menlo,Monaco,Consolas,Courier New,monospace;white-space:pre;overflow-x:auto\"><code>{{content}}</code></pre>"
+    },
+    "blockquote": {
+      "template": "<blockquote style=\"margin:1.2em 0;padding:1px 1.2em;border:0;border-radius:0 4px 4px 0;background:{{tokens.wash}};color:{{tokens.muted}}\">{{children}}</blockquote>"
+    },
+    "quoteCard": {
+      "template": "<blockquote style=\"margin:1.2em 0;padding:1px 1.2em;border:0;border-radius:0 4px 4px 0;background:{{tokens.wash}};color:{{tokens.muted}}\">{{children}}</blockquote>"
+    },
+    "unorderedList": {
+      "template": "<ul style=\"margin:1em 0;padding-left:1.5em;list-style-type:disc\">{{children}}</ul>"
+    },
+    "orderedList": {
+      "template": "<ol style=\"margin:1em 0;padding-left:1.5em;list-style-type:decimal\">{{children}}</ol>"
+    },
+    "listItem": {
+      "template": "<li style=\"margin:.5em 0;line-height:1.8\">{{children}}</li>"
+    },
+    "horizontalRule": {
+      "template": "<hr style=\"margin:1.5em 0;border:0;border-top:1px solid {{tokens.rule}}\">"
+    },
+    "image": {
+      "template": "<section style=\"margin:1.2em auto .35em;text-align:center\"><img src=\"{{src}}\" alt=\"{{alt}}\" style=\"display:block;max-width:100%;height:auto;margin:0 auto;border-radius:4px\"></section>"
+    },
+    "imageCaption": {
+      "template": "<p style=\"margin:.3em 0 1.2em;color:{{tokens.muted}};text-align:center;font-size:13px;line-height:1.5\">{{caption}}</p>"
+    },
+    "table": {
+      "template": "<table style=\"box-sizing:border-box;max-width:100%;border-collapse:collapse;margin:1.2em 0;font-size:14px;line-height:1.6\">{{children}}</table>"
+    },
+    "tableHead": {
+      "template": "<thead>{{children}}</thead>"
+    },
+    "tableBody": {
+      "template": "<tbody>{{children}}</tbody>"
+    },
+    "tableRow": {
+      "template": "<tr>{{children}}</tr>"
+    },
+    "tableHeaderCell": {
+      "template": "<th style=\"padding:7px 10px;border:1px solid {{tokens.rule}};text-align:left;vertical-align:top;overflow-wrap:anywhere;background:{{tokens.wash}};font-weight:700\">{{children}}</th>"
+    },
+    "tableCell": {
+      "template": "<td style=\"padding:7px 10px;border:1px solid {{tokens.rule}};text-align:left;vertical-align:top;overflow-wrap:anywhere\">{{children}}</td>"
+    },
+    "calloutNote": {
+      "template": "<section style=\"margin:1.2em 0;padding:1px 1.2em;border:0;border-radius:0 4px 4px 0;background:{{tokens.wash}};color:{{tokens.muted}}\"><p style=\"margin:12px 0 0;font-size:14px;font-weight:700;color:{{tokens.ink}}\">{{title}}</p>{{children}}</section>"
+    },
+    "calloutTip": {
+      "template": "<section style=\"margin:1.2em 0;padding:1px 1.2em;border:0;border-radius:0 4px 4px 0;background:{{tokens.wash}};color:{{tokens.muted}}\"><p style=\"margin:12px 0 0;font-size:14px;font-weight:700;color:{{tokens.ink}}\">{{title}}</p>{{children}}</section>"
+    },
+    "calloutWarning": {
+      "template": "<section style=\"margin:1.2em 0;padding:1px 1.2em;border:0;border-radius:0 4px 4px 0;background:{{tokens.wash}};color:{{tokens.muted}}\"><p style=\"margin:12px 0 0;font-size:14px;font-weight:700;color:{{tokens.ink}}\">{{title}}</p>{{children}}</section>"
+    }
+  },
+  "mapping": {
+    "document": "document",
+    "heading1": "heading1",
+    "articleHeader": "articleHeader",
+    "heading2": "heading2",
+    "heading3": "heading3",
+    "heading4": "heading4",
+    "heading5": "heading5",
+    "heading6": "heading6",
+    "paragraph": "paragraph",
+    "strong": "strong",
+    "highlight": "highlight",
+    "emphasis": "emphasis",
+    "delete": "delete",
+    "link": "link",
+    "inlineCode": "inlineCode",
+    "codeBlock": "codeBlock",
+    "blockquote": "blockquote",
+    "quoteCard": "quoteCard",
+    "unorderedList": "unorderedList",
+    "orderedList": "orderedList",
+    "listItem": "listItem",
+    "horizontalRule": "horizontalRule",
+    "image": "image",
+    "imageCaption": "imageCaption",
+    "table": "table",
+    "tableHead": "tableHead",
+    "tableBody": "tableBody",
+    "tableRow": "tableRow",
+    "tableHeaderCell": "tableHeaderCell",
+    "tableCell": "tableCell",
+    "calloutNote": "calloutNote",
+    "calloutTip": "calloutTip",
+    "calloutWarning": "calloutWarning"
+  },
+  "attribution": {
+    "source": "https://github.com/tianyaxiang/neurapress/blob/90b971697f2a2445cbcbda603b5d5a2494db39fb/src/config/wechat-templates.ts#L421-L536",
+    "change": "2026-12-04 · 将所选 smartisan 预设转换成 WriteX 内联样式。短术语和字段整体换行，保留原作橙色与普通正文中的无底色标记；提供深橙色板。",
+    "licenseText": "MIT License\n\nCopyright (c) 2025 neurapress\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE. "
+  }
+}

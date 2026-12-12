@@ -1,3 +1,5 @@
+import { layoutForNote } from "./articleLayout";
+import { removeMaterialCallouts } from "./articleFlow";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
@@ -23,6 +25,8 @@ import {
   measureWeChatContent,
   MAX_TITLE_GRAPHEMES,
   preflightDraft,
+  quickSyncReview,
+  WECHAT_VERIFIED_HTML_CHARS,
   resolveCoverPath,
   resolveDraftIdForTitle,
   resolveDraftMetadata,
@@ -62,6 +66,7 @@ interface PreparedNote {
   coverLabel: string;
   remoteImages: string[];
   imageProblems: ImageProblem[];
+  fittingThemes: Array<{ id: string; name: string; htmlCharacters: number }>;
   snapshot?: SyncSnapshot;
 }
 
@@ -228,7 +233,10 @@ async function prepareNote(
 ): Promise<PreparedNote> {
   const file = plugin.app.vault.getAbstractFileByPath(notePath);
   if (!(file instanceof TFile)) throw new Error("当前笔记已经移动或删除。");
-  const markdown = await plugin.app.vault.cachedRead(file);
+  // 原文用于“确认期间正文是否变化”的比对；渲染、取图、字数都用去掉 WriteX 素材区块后的正文。
+  const layout = layoutForNote(plugin.getNoteState(notePath), notePath);
+  const originalMarkdown = await plugin.readNoteMarkdown(notePath);
+  const markdown = removeMaterialCallouts(originalMarkdown);
   const cache = plugin.app.metadataCache.getFileCache(file);
   const metadata = resolveDraftMetadata({
     frontmatter: cache?.frontmatter ?? {},
@@ -293,12 +301,14 @@ async function prepareNote(
 
   const contentAssets = [...assetByHash.values()];
   const rendered = plugin.themeService.render(
-    markdown,
+    originalMarkdown,
     themeId,
     source => placeholderBySource.get(source) ?? source,
+    layout,
   );
   const html = rendered.html;
-  const rendererVersion = `theme:${rendered.themeId}:${rendered.themeVersion}:${rendered.themeHash}`;
+  const layoutVersion = layout.mode === "auto" ? `:auto-v2:${layout.title}` : "";
+  const rendererVersion = `theme:${rendered.themeId}:${rendered.themeVersion}:${rendered.themeHash}${layoutVersion}${rendered.layoutSignature}`;
   const rendererLabel = rendered.themeName;
   for (const source of imageSources) {
     const placeholder = placeholderBySource.get(source);
@@ -350,7 +360,7 @@ async function prepareNote(
 
   const prepared: PreparedNote = {
     file,
-    originalMarkdown: markdown,
+    originalMarkdown,
     metadata,
     contentAssets,
     cover,
@@ -362,6 +372,17 @@ async function prepareNote(
     coverLabel: cover?.placeholder ? "纯白占位封面（默认）" : metadata.coverPath,
     remoteImages: [...new Set(remoteImages)],
     imageProblems,
+    // 超过 1 MB 时把已装的其它排版各渲染一遍，告诉作者换哪个能放下（只在超限时算，平时不多花时间）。
+    fittingThemes: issues.some(issue => issue.code === "content_too_long")
+      ? plugin.themeService.listThemes().filter(theme => theme.id !== themeId).flatMap(theme => {
+        try {
+          const { htmlCharacters, htmlBytes } = measureWeChatContent(plugin.themeService.render(originalMarkdown, theme.id, source => placeholderBySource.get(source) ?? source, { ...layout, paletteId: undefined }).html);
+          return htmlBytes < 1024 * 1024 ? [{ id: theme.id, name: theme.name, htmlCharacters }] : [];
+        } catch {
+          return [];
+        }
+      }).sort((a, b) => b.htmlCharacters - a.htmlCharacters)
+      : [],
   };
   if (cover && !issues.some(issue => issue.level === "block")) {
     const contentHash = computeContentHash({
@@ -427,13 +448,13 @@ export async function createCloudClient(
   return new WriteCloudClient(plugin.agentSettings.cloudUrl, token, cloudTransport());
 }
 
-class VaultImageSuggestModal extends FuzzySuggestModal<TFile> {
+export class VaultImageSuggestModal extends FuzzySuggestModal<TFile> {
   private readonly choose: (file: TFile) => void;
 
-  constructor(plugin: ObsidianAgentPlugin, choose: (file: TFile) => void) {
+  constructor(plugin: ObsidianAgentPlugin, choose: (file: TFile) => void, placeholder = "选择 Vault 中的封面图片…") {
     super(plugin.app);
     this.choose = choose;
-    this.setPlaceholder("选择 Vault 中的封面图片…");
+    this.setPlaceholder(placeholder);
   }
 
   getItems(): TFile[] {
@@ -452,7 +473,7 @@ class VaultImageSuggestModal extends FuzzySuggestModal<TFile> {
 class WeChatSyncModal extends Modal {
   private readonly plugin: ObsidianAgentPlugin;
   private readonly notePath: string;
-  private readonly themeId: string;
+  private themeId: string;
   private selectedCoverPath = "";
   private selectedTitle = "";
   private commentsEnabled = true;
@@ -468,12 +489,16 @@ class WeChatSyncModal extends Modal {
   private busy = false;
   private fatalError = "";
   private syncProgress = "";
+  private quickPending: boolean;
+  private quickReason = "";
 
-  constructor(plugin: ObsidianAgentPlugin, notePath: string, themeId: string) {
+  constructor(plugin: ObsidianAgentPlugin, notePath: string, themeId: string, initialTitle = "", quick = false) {
     super(plugin.app);
     this.plugin = plugin;
     this.notePath = notePath;
     this.themeId = themeId;
+    this.selectedTitle = initialTitle.trim();
+    this.quickPending = quick;
   }
 
   onOpen(): void {
@@ -521,6 +546,35 @@ class WeChatSyncModal extends Modal {
       this.cloudQuote = null;
       this.render();
     }
+    if (this.quickPending) {
+      this.quickPending = false;
+      await this.tryQuickSync();
+    }
+  }
+
+  // 一键存草稿（只限自建 Relay，积分恒为 0）：预检干净就直接校验 Relay 并上传，不再停在确认页；
+  // 有需要作者决定的事（封面没选、GIF、远程图片、超长等）才留在弹窗里，并在顶部说明原因。
+  private async tryQuickSync(): Promise<void> {
+    const settings = this.plugin.agentSettings;
+    if (settings.syncRoute !== "self-hosted" || !settings.relayUrl || !settings.hasRelayKey || !this.prepared?.snapshot) return;
+    const reason = quickSyncReview({
+      issues: this.prepared.issues,
+      remoteImages: this.prepared.remoteImages.length,
+      pendingAnimationConversions: this.prepared.pendingAnimationConversions ?? 0,
+    });
+    if (reason) {
+      this.quickReason = reason;
+      this.render();
+      return;
+    }
+    await this.verifyRelay();
+    if (!this.relayClient || !this.accountName) return;
+    if (this.prepared.metadata.draftId && this.sameDraftTarget() && this.prepared.snapshot.contentHash === this.prepared.metadata.previousContentHash) {
+      new Notice("这篇草稿已经是最新版本，没有重复上传。");
+      this.close();
+      return;
+    }
+    await this.confirmSync();
   }
 
   private render(): void {
@@ -536,6 +590,7 @@ class WeChatSyncModal extends Modal {
     }
     if (!this.prepared) return;
 
+    if (this.quickReason) container.createEl("div", { cls: "oa-sync-issue is-warn", text: `需要你看一眼：${this.quickReason}` });
     container.createEl("p", {
       cls: "setting-item-description",
       text: this.plugin.agentSettings.syncRoute === "self-hosted"
@@ -600,7 +655,7 @@ class WeChatSyncModal extends Modal {
       ["笔记", this.notePath],
       ["排版", themeLabel],
       ["可见正文", `${metrics.visibleBodyCharacters} 字`],
-      ["排版 HTML", `${metrics.htmlCharacters}/20000 字符 · ${formatBytes(metrics.htmlBytes)} / 1.00 MB`],
+      ["排版 HTML", `${metrics.htmlCharacters} 字符（已实测 ${WECHAT_VERIFIED_HTML_CHARS} 可传）· ${formatBytes(metrics.htmlBytes)} / 1.00 MB`],
       ["正文图片", `${this.prepared?.contentAssets.length ?? 0} 张`],
     ]) {
       const row = grid.createDiv({ cls: "oa-sync-grid-row" });
@@ -658,7 +713,11 @@ class WeChatSyncModal extends Modal {
     }
     if (this.prepared.issues.some(issue => issue.code === "content_too_long")) {
       const actions = list.createDiv({ cls: "oa-sync-remote-actions" });
-      actions.createEl("p", { text: "精简排版会保留文章语义、移除装饰性内联样式；请先在预览中确认效果。" });
+      for (const theme of this.prepared.fittingThemes.slice(0, 3)) {
+        const swap = actions.createEl("button", { cls: "mod-cta", text: `换成「${theme.name}」就能放下（${theme.htmlCharacters} 字符）`, attr: { type: "button" } });
+        swap.onclick = () => { this.themeId = theme.id; void this.refreshPreparation(); };
+      }
+      actions.createEl("p", { text: this.prepared.fittingThemes.length ? "或者精简排版：保留文章语义、移除装饰性内联样式，先在预览里确认效果。" : "已装的排版都放不下。可以精简排版（保留语义、移除装饰样式），或改用复制微信格式。" });
       const compact = actions.createEl("button", { text: "精简排版并预览", attr: { type: "button" } });
       compact.onclick = () => {
         this.close();
@@ -991,7 +1050,7 @@ class WeChatSyncModal extends Modal {
     if (!this.prepared?.snapshot) return;
     const cloud = this.plugin.agentSettings.syncRoute === "write-cloud";
     if (cloud ? !this.cloudClient || !this.cloudQuote : !this.relayClient) return;
-    const current = await this.plugin.app.vault.cachedRead(this.prepared.file);
+    const current = await this.plugin.readNoteMarkdown(this.prepared.file.path);
     if (current !== this.prepared.originalMarkdown) {
       new Notice("正文在确认期间发生了变化，请重新点击同步。");
       await this.refreshPreparation();
@@ -1031,7 +1090,7 @@ class WeChatSyncModal extends Modal {
         const receipt = this.cloudClient!.receipt;
         new Notice(`${result.operation === "created" ? "草稿已创建" : "草稿已更新"} · 体验积分 ${receipt?.credits ?? 0} · 余额 ${receipt?.balance ?? "—"}`);
       } else {
-        new Notice(`${result.operation === "created" ? "草稿已创建" : "草稿已更新"} · ${result.imageCount} 张正文图片 · WriteX 积分 0`);
+        new Notice(`${result.operation === "created" ? "已传到公众号草稿箱" : "公众号草稿已更新"}：${this.accountName} ·《${snapshot.metadata.title}》· ${result.imageCount} 张图 · WriteX 积分 0`);
       }
       this.close();
     } catch (error) {
@@ -1079,6 +1138,8 @@ export function openWeChatSync(
   plugin: ObsidianAgentPlugin,
   notePath: string,
   themeId: string,
+  initialTitle = "",
+  quick = false,
 ): void {
-  new WeChatSyncModal(plugin, notePath, themeId).open();
+  new WeChatSyncModal(plugin, notePath, themeId, initialTitle, quick).open();
 }

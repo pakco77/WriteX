@@ -145,7 +145,7 @@ test("WeChat character and byte limits are checked before network access", () =>
   const issues = preflightDraft({
     metadata,
     markdown: "# 标题\n\n正文",
-    html: "文".repeat(20000),
+    html: "文".repeat(350_000),
     cover: { role: "cover", source: "cover.png", mimeType: "image/png", byteLength: 1000, converted: false },
   });
   const codes = new Set(issues.map(issue => issue.code));
@@ -380,4 +380,26 @@ test("confirmation summary exposes target, cost, action, and blocking state", ()
   });
   assert.equal(cloud.route, "Write Cloud（体验）");
   assert.equal(cloud.credits, 1);
+});
+
+test("v0.8 quick sync goes straight to the draft box unless something needs the author's decision", async () => {
+  const { quickSyncReview } = await import("../src/wechatSync.ts");
+  const ok = (code: string) => ({ level: "warn" as const, code, message: code });
+  assert.equal(quickSyncReview({ issues: [ok("image_converted"), ok("empty_author"), ok("empty_digest"), { level: "handled", code: "x", message: "x" }], remoteImages: 0, pendingAnimationConversions: 0 }), "");
+  assert.equal(quickSyncReview({ issues: [ok("placeholder_cover_pending")], remoteImages: 0, pendingAnimationConversions: 0 }), "placeholder_cover_pending");
+  assert.equal(quickSyncReview({ issues: [{ level: "block", code: "content_too_long", message: "太长" }], remoteImages: 0, pendingAnimationConversions: 0 }), "太长");
+  assert.match(quickSyncReview({ issues: [], remoteImages: 2, pendingAnimationConversions: 0 }), /远程图片/);
+  assert.match(quickSyncReview({ issues: [], remoteImages: 0, pendingAnimationConversions: 1 }), /GIF/);
+});
+
+
+test("v0.8 measured WeChat capacity: 30,105 HTML characters were accepted, so only 1 MB blocks and longer content only warns", async () => {
+  const { preflightDraft, WECHAT_VERIFIED_HTML_CHARS } = await import("../src/wechatSync.ts");
+  assert.equal(WECHAT_VERIFIED_HTML_CHARS, 30105);
+  const metadata = { title: "t", author: "", digest: "d", commentsEnabled: true, onlyFansCanComment: false, draftId: "", previousContentHash: "", coverPath: "c.png" };
+  const cover = { role: "cover" as const, source: "c.png", mimeType: "image/png", byteLength: 1000, converted: false };
+  const codes = (html: string) => preflightDraft({ metadata, markdown: "正文", html, cover }).map(issue => `${issue.level}:${issue.code}`);
+  assert.equal(codes("文".repeat(30_000)).some(code => code.endsWith("content_too_long") || code.endsWith("content_long")), false);
+  assert.ok(codes("文".repeat(40_000)).includes("warn:content_long"));
+  assert.ok(codes("文".repeat(350_000)).includes("block:content_too_long"));
 });
